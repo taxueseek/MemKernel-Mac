@@ -10,1211 +10,335 @@
 #include <string>
 #include <vector>
 
-struct mk_store {
-    std::shared_ptr<mk::Store> impl;
-};
-
-struct mk_session {
-    std::unique_ptr<mk::Session> impl;
-};
+struct mk_store { std::shared_ptr<mk::Store> impl; };
+struct mk_session { std::unique_ptr<mk::Session> impl; };
 
 namespace {
 
 thread_local std::string g_last_error;
-
-void set_error(const std::string & msg) {
-    g_last_error = msg;
-}
-
-void clear_error() {
-    g_last_error.clear();
-}
+inline void set_error(const std::string & m) { g_last_error = m; }
+inline void clear_error() { g_last_error.clear(); }
 
 char * dup_cstr(const std::string & s) {
     char * p = static_cast<char *>(std::malloc(s.size() + 1));
-    if (!p) return nullptr;
-    std::memcpy(p, s.data(), s.size());
-    p[s.size()] = '\0';
+    if (p) { std::memcpy(p, s.data(), s.size()); p[s.size()] = '\0'; }
     return p;
 }
 
 mk_status_t translate_exception(const std::exception & e) {
     set_error(e.what());
     if (dynamic_cast<const mk::BillingViolationError *>(&e)) return MK_ERR_BILLING;
-    if (dynamic_cast<const mk::LLMRequestError *>(&e))       return MK_ERR_LLM;
-    if (dynamic_cast<const mk::InvariantError *>(&e))        return MK_ERR_INVARIANT;
-    if (dynamic_cast<const mk::SourceLockError *>(&e))       return MK_ERR_SOURCE_LOCK;
-    if (dynamic_cast<const mk::WriteRejectedError *>(&e))    return MK_ERR_WRITE_REJECTED;
-    if (dynamic_cast<const mk::TxBudgetError *>(&e))         return MK_ERR_TX_BUDGET;
-    if (dynamic_cast<const std::invalid_argument *>(&e))     return MK_ERR_INVALID_ARG;
+    if (dynamic_cast<const mk::LLMRequestError *>(&e)) return MK_ERR_LLM;
+    if (dynamic_cast<const mk::InvariantError *>(&e)) return MK_ERR_INVARIANT;
+    if (dynamic_cast<const mk::SourceLockError *>(&e)) return MK_ERR_SOURCE_LOCK;
+    if (dynamic_cast<const mk::WriteRejectedError *>(&e)) return MK_ERR_WRITE_REJECTED;
+    if (dynamic_cast<const mk::TxBudgetError *>(&e)) return MK_ERR_TX_BUDGET;
+    if (dynamic_cast<const std::invalid_argument *>(&e)) return MK_ERR_INVALID_ARG;
     return MK_ERR_INTERNAL;
 }
 
+#define MK_TRY(...) try { clear_error(); __VA_ARGS__; return MK_OK; } \
+    catch (const std::exception & e) { return translate_exception(e); } \
+    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+#define MK_CHECK(COND, MSG) do { if (!(COND)) { set_error(MSG); return MK_ERR_INVALID_ARG; } } while (0)
+#define COPY_CFG(DST, SRC) do { \
+    DST.capacity_bytes = SRC.capacity_bytes; DST.page_tokens = SRC.page_tokens; DST.dim = SRC.dim; \
+    DST.index_mult = SRC.index_mult; DST.ent_mult = SRC.ent_mult; DST.edge_mult = SRC.edge_mult; DST.item_mult = SRC.item_mult; \
+    DST.low_water_online = SRC.low_water_online; DST.low_water_sleep = SRC.low_water_sleep; DST.low_water_archive = SRC.low_water_archive; \
+    DST.archive_superseded = SRC.archive_superseded; DST.history_coarse_penalty = SRC.history_coarse_penalty; \
+    DST.max_entities_per_item = SRC.max_entities_per_item; DST.max_name_bytes = SRC.max_name_bytes; \
+    DST.theta_syn = SRC.theta_syn; DST.merge_entities_by_embedding = SRC.merge_entities_by_embedding; \
+    DST.tool_chunk_tokens = SRC.tool_chunk_tokens; DST.tool_max_chunks = SRC.tool_max_chunks; DST.style_max_tokens = SRC.style_max_tokens; \
+    DST.m_dense = SRC.m_dense; DST.k_cand = SRC.k_cand; DST.k_one_hop_reserve = SRC.k_one_hop_reserve; \
+    DST.use_one_hop = SRC.use_one_hop; DST.use_reranker = SRC.use_reranker; DST.use_tier_eviction = SRC.use_tier_eviction; \
+    DST.tau_rel = SRC.tau_rel; DST.read_token_budget = SRC.read_token_budget; DST.verify_every_op = SRC.verify_every_op; \
+} while (0)
+
 mk::StoreConfig from_c_config(const mk_store_config_t * c) {
-    if (!c) return mk::StoreConfig{};
-    mk::StoreConfig out;
-    out.capacity_bytes = c->capacity_bytes;
-    out.page_tokens = c->page_tokens;
-    out.dim = c->dim;
-    out.tx_bytes = c->tx_bytes;
-    out.index_mult = c->index_mult;
-    out.ent_mult = c->ent_mult;
-    out.edge_mult = c->edge_mult;
-    out.item_mult = c->item_mult;
-    out.low_water_online = c->low_water_online;
-    out.low_water_sleep = c->low_water_sleep;
-    out.low_water_archive = c->low_water_archive;
-    out.archive_superseded = c->archive_superseded;
-    out.history_coarse_penalty = c->history_coarse_penalty;
-    out.max_entities_per_item = c->max_entities_per_item;
-    out.max_name_bytes = c->max_name_bytes;
-    out.theta_syn = c->theta_syn;
-    out.merge_entities_by_embedding = c->merge_entities_by_embedding;
-    out.tool_chunk_tokens = c->tool_chunk_tokens;
-    out.tool_max_chunks = c->tool_max_chunks;
-    out.style_max_tokens = c->style_max_tokens;
-    out.m_dense = c->m_dense;
-    out.k_cand = c->k_cand;
-    out.k_one_hop_reserve = c->k_one_hop_reserve;
-    out.use_one_hop = c->use_one_hop;
-    out.use_reranker = c->use_reranker;
-    out.use_tier_eviction = c->use_tier_eviction;
-    out.tau_rel = c->tau_rel;
-    out.read_token_budget = c->read_token_budget;
-    out.verify_every_op = c->verify_every_op;
-    return out;
+    mk::StoreConfig o;
+    if (c) { COPY_CFG(o, (*c)); o.tx_bytes = c->tx_bytes; }
+    return o;
 }
 
 mk_layout_t to_c_layout(const mk::StoreLayout & L) {
-    mk_layout_t out{};
-    out.capacity_bytes = L.capacity_bytes;
-    out.page_tokens = L.page_tokens;
-    out.page_bytes = L.page_bytes;
-    out.dim = L.dim;
-    out.index_entry_bytes = L.index_entry_bytes;
-    out.P = L.P;
-    out.I = L.I;
-    out.M = L.M;
-    out.E = L.E;
-    out.G = L.G;
-    out.name_arena_bytes = L.name_arena_bytes;
-    out.tx_bytes = L.tx_bytes;
-    out.page_pool_bytes = L.page_pool_bytes;
-    out.index_bytes = L.index_bytes;
-    out.item_bytes = L.item_bytes;
-    out.ent_bytes = L.ent_bytes;
-    out.edge_bytes = L.edge_bytes;
-    out.graph_bytes = L.graph_bytes;
-    out.layout_bytes = L.layout_bytes;
-    out.slack_bytes = L.slack_bytes;
-    return out;
+    return {L.capacity_bytes, L.page_tokens, L.page_bytes, L.dim, L.index_entry_bytes, L.P, L.I, L.M, L.E, L.G,
+            L.name_arena_bytes, L.tx_bytes, L.page_pool_bytes, L.index_bytes, L.item_bytes, L.ent_bytes,
+            L.edge_bytes, L.graph_bytes, L.layout_bytes, L.slack_bytes};
 }
 
 mk::ModelProvider from_c_provider(const mk_model_provider_t * p) {
     mk::ModelProvider out;
     if (!p) return out;
-
     void * ud = p->user_data;
-    if (p->tokenize) {
-        auto fn = p->tokenize;
-        out.tokenize_cb = [fn, ud](const std::string & text) -> std::vector<int32_t> {
-            size_t n = 0;
-            std::vector<int32_t> ids(text.size() + 16);
-            int rc = fn(ud, text.c_str(), ids.data(), ids.size(), &n);
-            if (rc != 0) throw std::runtime_error("host tokenize callback returned error");
-            if (n > ids.size()) {
-                ids.resize(n);
-                rc = fn(ud, text.c_str(), ids.data(), ids.size(), &n);
-                if (rc != 0) throw std::runtime_error("host tokenize callback retry failed");
-            }
-            ids.resize(n);
-            return ids;
+    if (auto fn = p->tokenize) {
+        out.tokenize_cb = [fn, ud](const std::string & text) {
+            size_t n = 0; std::vector<int32_t> ids(text.size() + 16);
+            if (fn(ud, text.c_str(), ids.data(), ids.size(), &n) != 0) throw std::runtime_error("tokenize cb failed");
+            if (n > ids.size()) { ids.resize(n); if (fn(ud, text.c_str(), ids.data(), ids.size(), &n) != 0) throw std::runtime_error("tokenize cb retry failed"); }
+            ids.resize(n); return ids;
         };
     }
-
-    if (p->detokenize) {
-        auto fn = p->detokenize;
-        out.detokenize_cb = [fn, ud](const std::vector<int32_t> & ids) -> std::string {
-            size_t len = 0;
-            std::vector<char> buf(ids.size() * 8 + 64);
-            int rc = fn(ud, ids.data(), ids.size(), buf.data(), buf.size(), &len);
-            if (rc != 0) throw std::runtime_error("host detokenize callback returned error");
-            if (len + 1 > buf.size()) {
-                buf.resize(len + 1);
-                rc = fn(ud, ids.data(), ids.size(), buf.data(), buf.size(), &len);
-                if (rc != 0) throw std::runtime_error("host detokenize callback retry failed");
-            }
+    if (auto fn = p->detokenize) {
+        out.detokenize_cb = [fn, ud](const std::vector<int32_t> & ids) {
+            size_t len = 0; std::vector<char> buf(ids.size() * 8 + 64);
+            if (fn(ud, ids.data(), ids.size(), buf.data(), buf.size(), &len) != 0) throw std::runtime_error("detokenize cb failed");
+            if (len + 1 > buf.size()) { buf.resize(len + 1); if (fn(ud, ids.data(), ids.size(), buf.data(), buf.size(), &len) != 0) throw std::runtime_error("detokenize cb retry failed"); }
             return std::string(buf.data(), len);
         };
     }
-
-    if (p->embed) {
-        auto fn = p->embed;
-        out.embed_cb = [fn, ud](const std::vector<std::string> & texts, bool is_query, int32_t dim) -> std::vector<float> {
-            std::vector<const char *> ptrs;
-            ptrs.reserve(texts.size());
-            for (const auto & s : texts) ptrs.push_back(s.c_str());
-            const int32_t d = (dim > 0) ? dim : mk::kEmbedFullDim;
-            std::vector<float> vecs(texts.size() * static_cast<size_t>(d), 0.0f);
-            int rc = fn(ud, ptrs.data(), ptrs.size(), is_query, d, vecs.data());
-            if (rc != 0) throw std::runtime_error("host embed callback returned error");
-            return vecs;
+    auto make_lc = [&](bool is_rr, const char * path) {
+        mk::LlamaBackendConfig lc;
+        if (path) lc.model_path = path;
+        lc.n_gpu_layers = p->n_gpu_layers; lc.n_threads = lc.n_threads_batch = p->n_threads; lc.flash_attn = p->flash_attn;
+        lc.chunk_size = is_rr && p->rerank_chunk_size > 0 ? p->rerank_chunk_size : 8;
+        lc.n_ctx = lc.n_batch = (is_rr && lc.chunk_size > 8 ? 2048 : 1024); lc.n_ubatch = 512;
+        return lc;
+    };
+    if (auto fn = p->embed) {
+        out.embed_cb = [fn, ud](const std::vector<std::string> & texts, bool iq, int32_t dim) {
+            std::vector<const char *> ptrs; ptrs.reserve(texts.size()); for (const auto & s : texts) ptrs.push_back(s.c_str());
+            int32_t d = dim > 0 ? dim : mk::kEmbedFullDim; std::vector<float> v(texts.size() * size_t(d), 0.0f);
+            if (fn(ud, ptrs.data(), ptrs.size(), iq, d, v.data()) != 0) throw std::runtime_error("embed cb failed");
+            return v;
         };
-    } else if (p->borrowed_embed_llama_model) {
-        mk::LlamaBackendConfig lc;
-        lc.n_gpu_layers = p->n_gpu_layers;
-        lc.n_ctx = 1024; lc.n_batch = 1024; lc.n_ubatch = 1024;
-        lc.n_threads = p->n_threads; lc.n_threads_batch = p->n_threads;
-        lc.flash_attn = p->flash_attn;
-        out.owned_embedder = std::make_shared<mk::LlamaEmbedder>(
-            static_cast<llama_model *>(p->borrowed_embed_llama_model), lc
-        );
-    } else if (p->embed_gguf_path && p->embed_gguf_path[0] != '\0') {
-        mk::LlamaBackendConfig lc;
-        lc.model_path = p->embed_gguf_path;
-        lc.n_gpu_layers = p->n_gpu_layers;
-        lc.n_ctx = 1024; lc.n_batch = 1024; lc.n_ubatch = 1024;
-        lc.n_threads = p->n_threads; lc.n_threads_batch = p->n_threads;
-        lc.flash_attn = p->flash_attn;
-        out.owned_embedder = std::make_shared<mk::LlamaEmbedder>(lc);
-    }
+    } else if (p->borrowed_embed_llama_model) out.owned_embedder = std::make_shared<mk::LlamaEmbedder>(static_cast<llama_model *>(p->borrowed_embed_llama_model), make_lc(false, nullptr));
+    else if (p->embed_gguf_path && p->embed_gguf_path[0]) out.owned_embedder = std::make_shared<mk::LlamaEmbedder>(make_lc(false, p->embed_gguf_path));
 
-    if (p->rerank) {
-        auto fn = p->rerank;
-        out.rerank_cb = [fn, ud](const std::string & q, const std::vector<std::string> & docs, const std::string & ins) -> std::vector<float> {
-            std::vector<const char *> ptrs;
-            ptrs.reserve(docs.size());
-            for (const auto & d : docs) ptrs.push_back(d.c_str());
-            std::vector<float> scores(docs.size(), 0.0f);
-            int rc = fn(ud, q.c_str(), ptrs.data(), ptrs.size(), ins.c_str(), scores.data());
-            if (rc != 0) throw std::runtime_error("host rerank callback returned error");
-            return scores;
+    if (auto fn = p->rerank) {
+        out.rerank_cb = [fn, ud](const std::string & q, const std::vector<std::string> & docs, const std::string & ins) {
+            std::vector<const char *> ptrs; ptrs.reserve(docs.size()); for (const auto & d : docs) ptrs.push_back(d.c_str());
+            std::vector<float> sc(docs.size(), 0.0f);
+            if (fn(ud, q.c_str(), ptrs.data(), ptrs.size(), ins.c_str(), sc.data()) != 0) throw std::runtime_error("rerank cb failed");
+            return sc;
         };
-    } else if (p->borrowed_rerank_llama_model) {
-        mk::LlamaBackendConfig lc;
-        lc.n_gpu_layers = p->n_gpu_layers;
-        lc.chunk_size = p->rerank_chunk_size > 0 ? p->rerank_chunk_size : 8;
-        int32_t n_ctx = lc.chunk_size <= 8 ? 2048 : (lc.chunk_size <= 32 ? 3072 : 4096);
-        lc.n_ctx = n_ctx; lc.n_batch = n_ctx; lc.n_ubatch = n_ctx;
-        lc.n_threads = p->n_threads; lc.n_threads_batch = p->n_threads;
-        lc.flash_attn = p->flash_attn;
-        out.owned_reranker = std::make_shared<mk::LlamaReranker>(
-            static_cast<llama_model *>(p->borrowed_rerank_llama_model), lc
-        );
-    } else if (p->rerank_gguf_path && p->rerank_gguf_path[0] != '\0') {
-        mk::LlamaBackendConfig lc;
-        lc.model_path = p->rerank_gguf_path;
-        lc.n_gpu_layers = p->n_gpu_layers;
-        lc.chunk_size = p->rerank_chunk_size > 0 ? p->rerank_chunk_size : 8;
-        int32_t n_ctx = lc.chunk_size <= 8 ? 2048 : (lc.chunk_size <= 32 ? 3072 : 4096);
-        lc.n_ctx = n_ctx; lc.n_batch = n_ctx; lc.n_ubatch = n_ctx;
-        lc.n_threads = p->n_threads; lc.n_threads_batch = p->n_threads;
-        lc.flash_attn = p->flash_attn;
-        out.owned_reranker = std::make_shared<mk::LlamaReranker>(lc);
-    }
-
+    } else if (p->borrowed_rerank_llama_model) out.owned_reranker = std::make_shared<mk::LlamaReranker>(static_cast<llama_model *>(p->borrowed_rerank_llama_model), make_lc(true, nullptr));
+    else if (p->rerank_gguf_path && p->rerank_gguf_path[0]) out.owned_reranker = std::make_shared<mk::LlamaReranker>(make_lc(true, p->rerank_gguf_path));
     return out;
+}
+
+void fill_c_read_result(const mk::ReadResult & res, const std::string & prof_blk, const std::string & rec_blk, bool ch, mk_read_result_t * out) {
+    out->used_tokens = res.used_tokens; out->profile_block = dup_cstr(prof_blk); out->recalled_block = dup_cstr(rec_blk); out->cache_hit = ch;
+    if (!res.selected_iids.empty()) {
+        out->n_selected = res.selected_iids.size();
+        out->selected_iids = static_cast<uint16_t *>(std::malloc(res.selected_iids.size() * sizeof(uint16_t)));
+        std::memcpy(out->selected_iids, res.selected_iids.data(), res.selected_iids.size() * sizeof(uint16_t));
+    }
+    if (!res.hits.empty()) {
+        out->n_hits = res.hits.size();
+        out->hits = static_cast<mk_read_hit_t *>(std::calloc(res.hits.size(), sizeof(mk_read_hit_t)));
+        for (size_t i = 0; i < res.hits.size(); ++i) {
+            const auto & h = res.hits[i]; auto & d = out->hits[i];
+            d = {h.item_id, dup_cstr(h.text), mk_item_kind_t(h.kind), mk_item_src_t(h.src), mk_item_owner_t(h.owner),
+                 mk_item_tier_t(h.tier), h.day, h.created, h.n_tokens, h.dense_score, h.sparse_score, h.hop_score,
+                 h.coarse_score, h.rerank_score, nullptr, 0, h.is_history, h.superseded_day};
+            if (!h.entities.empty()) {
+                d.n_entities = h.entities.size();
+                d.entities = static_cast<char **>(std::calloc(h.entities.size(), sizeof(char *)));
+                for (size_t e = 0; e < h.entities.size(); ++e) d.entities[e] = dup_cstr(h.entities[e]);
+            }
+        }
+    }
+}
+
+std::vector<std::string> copy_ents(const mk_write_options_t & o) {
+    std::vector<std::string> v;
+    for (size_t i = 0; i < o.n_entities; ++i) if (o.entities && o.entities[i]) v.emplace_back(o.entities[i]);
+    return v;
 }
 
 }  // namespace
 
 extern "C" {
 
-const char * mk_last_error(void) {
-    return g_last_error.c_str();
+const char * mk_last_error(void) { return g_last_error.c_str(); }
+void mk_string_free(char * s) { std::free(s); }
+
+mk_store_config_t mk_store_config_default(uint64_t cap) {
+    mk::StoreConfig d; if (cap > 0) d.capacity_bytes = cap;
+    mk_store_config_t c{}; COPY_CFG(c, d); return c;
 }
-
-mk_store_config_t mk_store_config_default(uint64_t capacity_bytes) {
-    mk::StoreConfig d;
-    if (capacity_bytes > 0) d.capacity_bytes = capacity_bytes;
-    mk_store_config_t c{};
-    c.capacity_bytes = d.capacity_bytes;
-    c.page_tokens = d.page_tokens;
-    c.dim = d.dim;
-    c.tx_bytes = 0;
-    c.index_mult = d.index_mult;
-    c.ent_mult = d.ent_mult;
-    c.edge_mult = d.edge_mult;
-    c.item_mult = d.item_mult;
-    c.low_water_online = d.low_water_online;
-    c.low_water_sleep = d.low_water_sleep;
-    c.low_water_archive = d.low_water_archive;
-    c.archive_superseded = d.archive_superseded;
-    c.history_coarse_penalty = d.history_coarse_penalty;
-    c.max_entities_per_item = d.max_entities_per_item;
-    c.max_name_bytes = d.max_name_bytes;
-    c.theta_syn = d.theta_syn;
-    c.merge_entities_by_embedding = d.merge_entities_by_embedding;
-    c.tool_chunk_tokens = d.tool_chunk_tokens;
-    c.tool_max_chunks = d.tool_max_chunks;
-    c.style_max_tokens = d.style_max_tokens;
-    c.m_dense = d.m_dense;
-    c.k_cand = d.k_cand;
-    c.k_one_hop_reserve = d.k_one_hop_reserve;
-    c.use_one_hop = d.use_one_hop;
-    c.use_reranker = d.use_reranker;
-    c.use_tier_eviction = d.use_tier_eviction;
-    c.tau_rel = d.tau_rel;
-    c.read_token_budget = d.read_token_budget;
-    c.verify_every_op = d.verify_every_op;
-    return c;
-}
-
-mk_status_t mk_compute_layout(const mk_store_config_t * cfg, mk_layout_t * out_layout) {
-    if (!cfg || !out_layout) { set_error("null pointer argument"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        *out_layout = to_c_layout(mk::compute_layout(from_c_config(cfg)));
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_model_provider_t mk_model_provider_default(void) {
-    mk_model_provider_t p{};
-    p.n_gpu_layers = 999;
-    p.rerank_chunk_size = 8;
-    p.n_threads = 0;
-    p.flash_attn = true;
-    return p;
-}
-
-mk_status_t mk_store_create(
-    const mk_store_config_t * cfg,
-    const mk_model_provider_t * provider,
-    mk_store_t ** out_store
-) {
-    if (!out_store) { set_error("out_store is null"); return MK_ERR_INVALID_ARG; }
-    *out_store = nullptr;
-    try {
-        clear_error();
-        auto handle = std::make_unique<mk_store>();
-        handle->impl = std::make_shared<mk::Store>(from_c_config(cfg), from_c_provider(provider));
-        *out_store = handle.release();
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_status_t mk_store_from_file(
-    const char * npz_path,
-    const mk_model_provider_t * provider,
-    const mk_store_config_t * overrides,
-    mk_store_t ** out_store
-) {
-    if (!npz_path || !out_store) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    *out_store = nullptr;
-    try {
-        clear_error();
-        auto handle = std::make_unique<mk_store>();
-        std::optional<mk::StoreConfig> ov = overrides ? std::optional<mk::StoreConfig>(from_c_config(overrides)) : std::nullopt;
-        handle->impl = std::shared_ptr<mk::Store>(mk::Store::from_file(npz_path, from_c_provider(provider), ov).release());
-        *out_store = handle.release();
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-void mk_store_destroy(mk_store_t * store) {
-    delete store;
-}
-
-mk_status_t mk_store_save(const mk_store_t * store, const char * npz_path) {
-    if (!store || !store->impl || !npz_path) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        store->impl->save(npz_path);
-        return MK_OK;
-    } catch (const std::exception & e) {
-        set_error(e.what());
-        return MK_ERR_IO;
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_status_t mk_store_load(mk_store_t * store, const char * npz_path) {
-    if (!store || !store->impl || !npz_path) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        store->impl->load(npz_path);
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_status_t mk_store_get_layout(const mk_store_t * store, mk_layout_t * out_layout) {
-    if (!store || !store->impl || !out_layout) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    *out_layout = to_c_layout(store->impl->layout());
-    return MK_OK;
-}
-
-mk_status_t mk_store_verify_invariants(const mk_store_t * store) {
-    if (!store || !store->impl) { set_error("null store"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        store->impl->verify_invariants();
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-double mk_store_pressure(const mk_store_t * store) {
-    if (!store || !store->impl) return 0.0;
-    try { return store->impl->pressure(); } catch (...) { return 0.0; }
-}
-
-mk_status_t mk_store_snapshot_hash(const mk_store_t * store, char out_hex[65]) {
-    if (!store || !store->impl || !out_hex) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        std::string h = store->impl->snapshot_hash();
-        std::memcpy(out_hex, h.data(), 64);
-        out_hex[64] = '\0';
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_status_t mk_store_usage_json(const mk_store_t * store, char ** out_json) {
-    if (!store || !store->impl || !out_json) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    *out_json = nullptr;
-    try {
-        clear_error();
-        *out_json = dup_cstr(store->impl->usage_json());
-        return *out_json ? MK_OK : MK_ERR_INTERNAL;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_write_options_t mk_write_options_default(void) {
-    mk_write_options_t o{};
-    o.kind = MK_KIND_FACT;
-    o.src = MK_SRC_U;
-    o.owner = MK_OWNER_USER;
-    o.tier = MK_TIER_DURABLE;
-    o.entities = nullptr;
-    o.n_entities = 0;
-    o.parent_event = MK_NONE16;
-    o.flags = 0;
-    o.index_vec = true;
-    return o;
-}
-
-mk_status_t mk_store_advance_day(mk_store_t * store, int32_t day) {
-    if (!store || !store->impl) { set_error("null store"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        store->impl->advance_day(day > 0 ? std::optional<int32_t>(day) : std::nullopt);
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_status_t mk_store_write_item(
-    mk_store_t * store,
-    const char * text,
-    const mk_write_options_t * opts,
-    uint16_t * out_item_id
-) {
-    if (!store || !store->impl || !text) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        mk_write_options_t o = opts ? *opts : mk_write_options_default();
-        std::vector<std::string> ents;
-        for (size_t i = 0; i < o.n_entities; ++i) {
-            if (o.entities && o.entities[i]) ents.emplace_back(o.entities[i]);
-        }
-        uint16_t iid = store->impl->write_item(
-            text,
-            static_cast<mk::ItemKind>(o.kind),
-            static_cast<mk::ItemSrc>(o.src),
-            static_cast<mk::ItemOwner>(o.owner),
-            static_cast<mk::ItemTier>(o.tier),
-            ents, o.parent_event, o.flags, o.index_vec
-        );
-        if (out_item_id) *out_item_id = iid;
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_status_t mk_store_supersede_items(
-    mk_store_t * store,
-    const uint16_t * target_ids,
-    size_t n_targets,
-    const char * new_text,
-    const mk_write_options_t * opts,
-    bool is_merge,
-    uint16_t * out_item_id
-) {
-    if (!store || !store->impl || !new_text) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        mk_write_options_t o = opts ? *opts : mk_write_options_default();
-        std::vector<uint16_t> tids(target_ids, target_ids ? (target_ids + n_targets) : nullptr);
-        std::vector<std::string> ents;
-        for (size_t i = 0; i < o.n_entities; ++i) {
-            if (o.entities && o.entities[i]) ents.emplace_back(o.entities[i]);
-        }
-        uint16_t iid = store->impl->supersede_items(
-            tids, new_text,
-            static_cast<mk::ItemSrc>(o.src),
-            static_cast<mk::ItemOwner>(o.owner),
-            static_cast<mk::ItemTier>(o.tier),
-            ents,
-            static_cast<mk::ItemKind>(o.kind),
-            is_merge
-        );
-        if (out_item_id) *out_item_id = iid;
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_status_t mk_store_delete_item(mk_store_t * store, uint16_t item_id, bool * out_deleted) {
-    if (!store || !store->impl) { set_error("null store"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        bool del = store->impl->delete_item(item_id);
-        if (out_deleted) *out_deleted = del;
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_status_t mk_store_write_style_focus(mk_store_t * store, const char * text, uint16_t * out_item_id) {
-    if (!store || !store->impl || !text) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        uint16_t iid = store->impl->write_style_focus(text);
-        if (out_item_id) *out_item_id = iid;
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_status_t mk_store_read_item_text(const mk_store_t * store, uint16_t item_id, char ** out_text) {
-    if (!store || !store->impl || !out_text) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    *out_text = nullptr;
-    try {
-        clear_error();
-        *out_text = dup_cstr(store->impl->read_item_text(item_id));
-        return *out_text ? MK_OK : MK_ERR_INTERNAL;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_read_options_t mk_read_options_default(void) {
-    mk_read_options_t o{};
-    o.record_hits = true;
-    o.tau_rel = -1.0;
-    o.token_budget = 0;
-    o.max_items = 0;
-    o.use_reranker = -1;
-    o.use_one_hop = -1;
-    o.include_history = true;
-    o.include_src_a = true;
-    return o;
-}
-
-mk_status_t mk_store_read(
-    mk_store_t * store,
-    const char * query,
-    const mk_read_options_t * opts,
-    int32_t profile_max_user,
-    int32_t profile_max_ai,
-    mk_read_result_t * out_result
-) {
-    if (!store || !store->impl || !query || !out_result) {
-        set_error("null argument");
-        return MK_ERR_INVALID_ARG;
-    }
-    std::memset(out_result, 0, sizeof(*out_result));
-    try {
-        clear_error();
-        mk::ReadOptions ro;
-        if (opts) {
-            ro.record_hits = opts->record_hits;
-            if (opts->tau_rel >= 0.0) ro.tau_rel = opts->tau_rel;
-            if (opts->token_budget > 0) ro.token_budget = opts->token_budget;
-            if (opts->max_items > 0) ro.max_items = opts->max_items;
-            if (opts->use_reranker >= 0) ro.use_reranker = (opts->use_reranker != 0);
-            if (opts->use_one_hop >= 0) ro.use_one_hop = (opts->use_one_hop != 0);
-            ro.include_history = opts->include_history;
-            ro.include_src_a = opts->include_src_a;
-        }
-        auto res = store->impl->read(query, ro);
-        auto prof = store->impl->build_profile_sections(profile_max_user, profile_max_ai);
-
-        out_result->used_tokens = res.used_tokens;
-        out_result->profile_block = dup_cstr(mk::format_profile_block(prof));
-        out_result->recalled_block = dup_cstr(mk::format_recalled_block(res.hits));
-
-        if (!res.selected_iids.empty()) {
-            out_result->n_selected = res.selected_iids.size();
-            out_result->selected_iids = static_cast<uint16_t *>(std::malloc(res.selected_iids.size() * sizeof(uint16_t)));
-            std::memcpy(out_result->selected_iids, res.selected_iids.data(), res.selected_iids.size() * sizeof(uint16_t));
-        }
-        if (!res.hits.empty()) {
-            out_result->n_hits = res.hits.size();
-            out_result->hits = static_cast<mk_read_hit_t *>(std::calloc(res.hits.size(), sizeof(mk_read_hit_t)));
-            for (size_t i = 0; i < res.hits.size(); ++i) {
-                const auto & h = res.hits[i];
-                auto & dst = out_result->hits[i];
-                dst.item_id = h.item_id;
-                dst.text = dup_cstr(h.text);
-                dst.kind = static_cast<mk_item_kind_t>(h.kind);
-                dst.src = static_cast<mk_item_src_t>(h.src);
-                dst.owner = static_cast<mk_item_owner_t>(h.owner);
-                dst.tier = static_cast<mk_item_tier_t>(h.tier);
-                dst.day = h.day;
-                dst.created = h.created;
-                dst.n_tokens = h.n_tokens;
-                dst.dense_score = h.dense_score;
-                dst.sparse_score = h.sparse_score;
-                dst.hop_score = h.hop_score;
-                dst.coarse_score = h.coarse_score;
-                dst.rerank_score = h.rerank_score;
-                dst.is_history = h.is_history;
-                dst.superseded_day = h.superseded_day;
-                if (!h.entities.empty()) {
-                    dst.n_entities = h.entities.size();
-                    dst.entities = static_cast<char **>(std::calloc(h.entities.size(), sizeof(char *)));
-                    for (size_t e = 0; e < h.entities.size(); ++e) {
-                        dst.entities[e] = dup_cstr(h.entities[e]);
-                    }
-                }
-            }
-        }
-        return MK_OK;
-    } catch (const std::exception & e) {
-        mk_read_result_free(out_result);
-        return translate_exception(e);
-    } catch (...) {
-        mk_read_result_free(out_result);
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-void mk_read_result_free(mk_read_result_t * result) {
-    if (!result) return;
-    if (result->hits) {
-        for (size_t i = 0; i < result->n_hits; ++i) {
-            std::free(result->hits[i].text);
-            if (result->hits[i].entities) {
-                for (size_t e = 0; e < result->hits[i].n_entities; ++e) {
-                    std::free(result->hits[i].entities[e]);
-                }
-                std::free(result->hits[i].entities);
-            }
-        }
-        std::free(result->hits);
-    }
-    std::free(result->selected_iids);
-    std::free(result->profile_block);
-    std::free(result->recalled_block);
-    std::memset(result, 0, sizeof(*result));
-}
-
-mk_status_t mk_store_format_profile(
-    const mk_store_t * store,
-    int32_t max_user_items,
-    int32_t max_ai_items,
-    char ** out_profile_block
-) {
-    if (!store || !store->impl || !out_profile_block) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    *out_profile_block = nullptr;
-    try {
-        clear_error();
-        auto prof = store->impl->build_profile_sections(max_user_items, max_ai_items);
-        *out_profile_block = dup_cstr(mk::format_profile_block(prof));
-        return *out_profile_block ? MK_OK : MK_ERR_INTERNAL;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-void mk_string_free(char * s) {
-    std::free(s);
-}
-
-/* ================================================================ Stage 3 C API */
+mk_model_provider_t mk_model_provider_default(void) { mk_model_provider_t p{}; p.n_gpu_layers = 999; p.rerank_chunk_size = 8; p.flash_attn = true; return p; }
+mk_write_options_t mk_write_options_default(void) { return {MK_KIND_FACT, MK_SRC_U, MK_OWNER_USER, MK_TIER_DURABLE, nullptr, 0, MK_NONE16, 0, true}; }
+mk_read_options_t mk_read_options_default(void) { return {true, -1.0, 0, 0, -1, -1, true, true}; }
 mk_llm_config_t mk_llm_config_default(void) {
-    mk_llm_config_t c{};
-    c.provider = "openai_compatible";
-    c.base_url = "https://api.openai.com/v1";
-    c.model = "deepseek-chat";
-    c.api_key = nullptr;
-    c.api_key_env = "OPENAI_API_KEY";
-    c.reasoning_effort = nullptr;
-    c.json_schema_mode = "strict";
-    c.user_agent = "memkernel/1.0";
-    c.cache_dir = ".memkernel_cache/llm";
-    c.audit_path = ".memkernel_cache/llm_audit.jsonl";
-    c.default_session_id = "memkernel-default";
-    c.usage_url = nullptr;
-    c.timeout_s = 90.0;
-    c.max_retries = 4;
-    c.min_interval_s = 0.02;
-    c.use_cache = false;
-    c.enforce_go_billing = false;
-    return c;
+    return {"openai_compatible", "https://api.openai.com/v1", "deepseek-chat", nullptr, "OPENAI_API_KEY", nullptr,
+            "strict", "memkernel/1.0", ".memkernel_cache/llm", ".memkernel_cache/llm_audit.jsonl", "memkernel-default",
+            nullptr, 90.0, 4, 0.02, false, false};
 }
-
-mk_ops_config_t mk_ops_config_default(void) {
-    mk_ops_config_t c{};
-    c.evict_chunk = 6;
-    c.k_ctx = 28;
-    c.include_core_in_ctx = true;
-    c.extract_max_tokens = 1024;
-    c.tool_extract_enabled = true;
-    c.tool_extract_max_tokens = 512;
-    c.tool_fallback_raw = true;
-    c.sleep_enabled = true;
-    c.sleep_max_clusters = 12;
-    c.sleep_max_tokens = 768;
-    c.update_style_focus = true;
-    c.provenance_check = true;
-    c.provenance_fallback_episodic = true;
-    c.model = nullptr;
-    return c;
-}
-
+mk_ops_config_t mk_ops_config_default(void) { return {6, 28, true, 1024, true, 512, true, true, 12, 768, true, true, true, nullptr}; }
 mk_session_config_t mk_session_config_default(void) {
-    mk_session_config_t c{};
-    c.model = nullptr;
-    c.persona_prompt = mk::kDefaultPersonaPrompt;
-    c.caller_system = "";
-    c.session_id = "memkernel-session";
-    c.window_k = 4;
-    c.profile_max_user = 12;
-    c.profile_max_ai = 6;
-    c.max_recalled_items = 12;
-    c.read_token_budget = 512;
-    c.reply_max_tokens = 512;
-    c.reply_temperature = 0.0;
-    c.full_context_max_tool_chars = 1800;
-    c.auto_sleep_enabled = true;
-    c.auto_sleep_min_turns = 40;
-    c.auto_sleep_pressure = 0.85;
-    c.auto_sleep_idle_seconds = 0.0;
-    c.reply_reasoning_effort = nullptr;
-    return c;
+    return {nullptr, mk::kDefaultPersonaPrompt, "", "memkernel-session", 4, 12, 6, 12, 512, 512, 0.0, 1800, true, 40, 0.85, 0.0, nullptr};
 }
 
-mk_status_t mk_session_create(
-    const mk_store_config_t * store_cfg,
-    const mk_model_provider_t * provider,
-    const mk_llm_config_t * llm_cfg,
-    const mk_ops_config_t * ops_cfg,
-    const mk_session_config_t * session_cfg,
-    mk_session_t ** out_session
-) {
-    if (!out_session) { set_error("out_session is null"); return MK_ERR_INVALID_ARG; }
-    *out_session = nullptr;
-    try {
-        clear_error();
-        auto store = std::make_shared<mk::Store>(from_c_config(store_cfg), from_c_provider(provider));
+mk_status_t mk_compute_layout(const mk_store_config_t * cfg, mk_layout_t * out) { MK_CHECK(cfg && out, "null arg"); MK_TRY(*out = to_c_layout(mk::compute_layout(from_c_config(cfg)))); }
+mk_status_t mk_store_create(const mk_store_config_t * cfg, const mk_model_provider_t * prov, mk_store_t ** out) {
+    MK_CHECK(out, "out_store is null"); *out = nullptr;
+    MK_TRY(auto h = std::make_unique<mk_store>(); h->impl = std::make_shared<mk::Store>(from_c_config(cfg), from_c_provider(prov)); *out = h.release());
+}
+mk_status_t mk_store_from_file(const char * p, const mk_model_provider_t * prov, const mk_store_config_t * ov, mk_store_t ** out) {
+    MK_CHECK(p && out, "null arg"); *out = nullptr;
+    MK_TRY(auto h = std::make_unique<mk_store>(); h->impl = std::shared_ptr<mk::Store>(mk::Store::from_file(p, from_c_provider(prov), ov ? std::optional<mk::StoreConfig>(from_c_config(ov)) : std::nullopt).release()); *out = h.release());
+}
+void mk_store_destroy(mk_store_t * s) { delete s; }
+mk_status_t mk_store_save(const mk_store_t * s, const char * p) {
+    MK_CHECK(s && s->impl && p, "null arg");
+    try { clear_error(); s->impl->save(p); return MK_OK; } catch (const std::exception & e) { set_error(e.what()); return MK_ERR_IO; } catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+mk_status_t mk_store_load(mk_store_t * s, const char * p) { MK_CHECK(s && s->impl && p, "null arg"); MK_TRY(s->impl->load(p)); }
+mk_status_t mk_store_get_layout(const mk_store_t * s, mk_layout_t * out) { MK_CHECK(s && s->impl && out, "null arg"); *out = to_c_layout(s->impl->layout()); return MK_OK; }
+mk_status_t mk_store_verify_invariants(const mk_store_t * s) { MK_CHECK(s && s->impl, "null store"); MK_TRY(s->impl->verify_invariants()); }
+double mk_store_pressure(const mk_store_t * s) { if (!s || !s->impl) return 0.0; try { return s->impl->pressure(); } catch (...) { return 0.0; } }
+mk_status_t mk_store_snapshot_hash(const mk_store_t * s, char out[65]) {
+    MK_CHECK(s && s->impl && out, "null arg"); MK_TRY(std::string h = s->impl->snapshot_hash(); std::memcpy(out, h.data(), 64); out[64] = '\0');
+}
+mk_status_t mk_store_usage_json(const mk_store_t * s, char ** out) { MK_CHECK(s && s->impl && out, "null arg"); *out = nullptr; MK_TRY(*out = dup_cstr(s->impl->usage_json()); if (!*out) return MK_ERR_INTERNAL); }
+mk_status_t mk_store_advance_day(mk_store_t * s, int32_t d) { MK_CHECK(s && s->impl, "null store"); MK_TRY(s->impl->advance_day(d > 0 ? std::optional<int32_t>(d) : std::nullopt)); }
+mk_status_t mk_store_write_item(mk_store_t * s, const char * text, const mk_write_options_t * opts, uint16_t * out_id) {
+    MK_CHECK(s && s->impl && text, "null arg");
+    MK_TRY(auto o = opts ? *opts : mk_write_options_default(); uint16_t id = s->impl->write_item(text, mk::ItemKind(o.kind), mk::ItemSrc(o.src), mk::ItemOwner(o.owner), mk::ItemTier(o.tier), copy_ents(o), o.parent_event, o.flags, o.index_vec); if (out_id) *out_id = id);
+}
+mk_status_t mk_store_supersede_items(mk_store_t * s, const uint16_t * tids, size_t nt, const char * txt, const mk_write_options_t * opts, bool is_m, uint16_t * out_id) {
+    MK_CHECK(s && s->impl && txt, "null arg");
+    MK_TRY(auto o = opts ? *opts : mk_write_options_default(); std::vector<uint16_t> tv(tids, tids ? tids + nt : nullptr); uint16_t id = s->impl->supersede_items(tv, txt, mk::ItemSrc(o.src), mk::ItemOwner(o.owner), mk::ItemTier(o.tier), copy_ents(o), mk::ItemKind(o.kind), is_m); if (out_id) *out_id = id);
+}
+mk_status_t mk_store_delete_item(mk_store_t * s, uint16_t id, bool * od) { MK_CHECK(s && s->impl, "null store"); MK_TRY(bool d = s->impl->delete_item(id); if (od) *od = d); }
+mk_status_t mk_store_write_style_focus(mk_store_t * s, const char * txt, uint16_t * oid) { MK_CHECK(s && s->impl && txt, "null arg"); MK_TRY(uint16_t id = s->impl->write_style_focus(txt); if (oid) *oid = id); }
+mk_status_t mk_store_read_item_text(const mk_store_t * s, uint16_t id, char ** out) { MK_CHECK(s && s->impl && out, "null arg"); *out = nullptr; MK_TRY(*out = dup_cstr(s->impl->read_item_text(id)); if (!*out) return MK_ERR_INTERNAL); }
+mk_status_t mk_store_format_profile(const mk_store_t * s, int32_t mu, int32_t ma, char ** out) { MK_CHECK(s && s->impl && out, "null arg"); *out = nullptr; MK_TRY(*out = dup_cstr(mk::format_profile_block(s->impl->build_profile_sections(mu, ma))); if (!*out) return MK_ERR_INTERNAL); }
 
+mk_status_t mk_store_read(mk_store_t * s, const char * q, const mk_read_options_t * opts, int32_t pu, int32_t pa, mk_read_result_t * out) {
+    MK_CHECK(s && s->impl && q && out, "null arg"); std::memset(out, 0, sizeof(*out));
+    try {
+        clear_error(); mk::ReadOptions ro;
+        if (opts) {
+            ro.record_hits = opts->record_hits; ro.include_history = opts->include_history; ro.include_src_a = opts->include_src_a;
+            if (opts->tau_rel >= 0.0) ro.tau_rel = opts->tau_rel; if (opts->token_budget > 0) ro.token_budget = opts->token_budget;
+            if (opts->max_items > 0) ro.max_items = opts->max_items; if (opts->use_reranker >= 0) ro.use_reranker = (opts->use_reranker != 0);
+            if (opts->use_one_hop >= 0) ro.use_one_hop = (opts->use_one_hop != 0);
+        }
+        auto res = s->impl->read(q, ro); auto prof = s->impl->build_profile_sections(pu, pa);
+        fill_c_read_result(res, mk::format_profile_block(prof), mk::format_recalled_block(res.hits), false, out);
+        return MK_OK;
+    } catch (const std::exception & e) { mk_read_result_free(out); return translate_exception(e); }
+    catch (...) { mk_read_result_free(out); set_error("unknown error"); return MK_ERR_INTERNAL; }
+}
+
+void mk_read_result_free(mk_read_result_t * r) {
+    if (!r) return;
+    if (r->hits) {
+        for (size_t i = 0; i < r->n_hits; ++i) {
+            std::free(r->hits[i].text);
+            if (r->hits[i].entities) { for (size_t e = 0; e < r->hits[i].n_entities; ++e) std::free(r->hits[i].entities[e]); std::free(r->hits[i].entities); }
+        }
+        std::free(r->hits);
+    }
+    std::free(r->selected_iids); std::free(r->profile_block); std::free(r->recalled_block);
+    std::memset(r, 0, sizeof(*r));
+}
+
+mk_status_t mk_session_create(const mk_store_config_t * scfg, const mk_model_provider_t * prov, const mk_llm_config_t * lcfg, const mk_ops_config_t * ocfg, const mk_session_config_t * secfg, mk_session_t ** out) {
+    MK_CHECK(out, "out_session is null"); *out = nullptr;
+    MK_TRY(
+        auto store = std::make_shared<mk::Store>(from_c_config(scfg), from_c_provider(prov));
         mk::LLMConfig lc;
-        if (llm_cfg) {
-            if (llm_cfg->provider) lc.provider = llm_cfg->provider;
-            if (llm_cfg->base_url) lc.base_url = llm_cfg->base_url;
-            if (llm_cfg->model) lc.model = llm_cfg->model;
-            if (llm_cfg->api_key) lc.api_key = llm_cfg->api_key;
-            if (llm_cfg->api_key_env) lc.api_key_env = llm_cfg->api_key_env;
-            if (llm_cfg->reasoning_effort && llm_cfg->reasoning_effort[0]) lc.reasoning_effort = llm_cfg->reasoning_effort;
-            if (llm_cfg->json_schema_mode) lc.json_schema_mode = llm_cfg->json_schema_mode;
-            if (llm_cfg->user_agent) lc.user_agent = llm_cfg->user_agent;
-            lc.cache_dir = llm_cfg->cache_dir ? llm_cfg->cache_dir : "";
-            lc.audit_path = llm_cfg->audit_path ? llm_cfg->audit_path : "";
-            if (llm_cfg->default_session_id) lc.default_session_id = llm_cfg->default_session_id;
-            if (llm_cfg->usage_url) lc.usage_url = llm_cfg->usage_url;
-            lc.timeout_s = llm_cfg->timeout_s;
-            lc.max_retries = llm_cfg->max_retries;
-            lc.min_interval_s = llm_cfg->min_interval_s;
-            lc.use_cache = llm_cfg->use_cache;
-            lc.enforce_go_billing = llm_cfg->enforce_go_billing;
+        if (lcfg) {
+            if (lcfg->provider) lc.provider = lcfg->provider; if (lcfg->base_url) lc.base_url = lcfg->base_url;
+            if (lcfg->model) lc.model = lcfg->model;
+            if (const char * k = lcfg->api_key) lc.api_key = k;
+            if (const char * ke = lcfg->api_key_env) lc.api_key_env = ke;
+            if (lcfg->reasoning_effort && lcfg->reasoning_effort[0]) lc.reasoning_effort = lcfg->reasoning_effort;
+            if (lcfg->json_schema_mode) lc.json_schema_mode = lcfg->json_schema_mode; if (lcfg->user_agent) lc.user_agent = lcfg->user_agent;
+            lc.cache_dir = lcfg->cache_dir ? lcfg->cache_dir : ""; lc.audit_path = lcfg->audit_path ? lcfg->audit_path : "";
+            if (lcfg->default_session_id) lc.default_session_id = lcfg->default_session_id; if (lcfg->usage_url) lc.usage_url = lcfg->usage_url;
+            lc.timeout_s = lcfg->timeout_s; lc.max_retries = lcfg->max_retries; lc.min_interval_s = lcfg->min_interval_s;
+            lc.use_cache = lcfg->use_cache; lc.enforce_go_billing = lcfg->enforce_go_billing;
         }
-        auto llm = std::make_shared<mk::LLMClient>(lc);
-
         mk::OpsConfig oc;
-        if (ops_cfg) {
-            oc.evict_chunk = ops_cfg->evict_chunk;
-            oc.k_ctx = ops_cfg->k_ctx;
-            oc.include_core_in_ctx = ops_cfg->include_core_in_ctx;
-            oc.extract_max_tokens = ops_cfg->extract_max_tokens;
-            oc.tool_extract_enabled = ops_cfg->tool_extract_enabled;
-            oc.tool_extract_max_tokens = ops_cfg->tool_extract_max_tokens;
-            oc.tool_fallback_raw = ops_cfg->tool_fallback_raw;
-            oc.sleep_enabled = ops_cfg->sleep_enabled;
-            oc.sleep_max_clusters = ops_cfg->sleep_max_clusters;
-            oc.sleep_max_tokens = ops_cfg->sleep_max_tokens;
-            oc.update_style_focus = ops_cfg->update_style_focus;
-            oc.provenance_check = ops_cfg->provenance_check;
-            oc.provenance_fallback_episodic = ops_cfg->provenance_fallback_episodic;
-            if (ops_cfg->model) oc.model = ops_cfg->model;
+        if (ocfg) {
+            oc.evict_chunk = ocfg->evict_chunk; oc.k_ctx = ocfg->k_ctx; oc.include_core_in_ctx = ocfg->include_core_in_ctx;
+            oc.extract_max_tokens = ocfg->extract_max_tokens; oc.tool_extract_enabled = ocfg->tool_extract_enabled;
+            oc.tool_extract_max_tokens = ocfg->tool_extract_max_tokens; oc.tool_fallback_raw = ocfg->tool_fallback_raw;
+            oc.sleep_enabled = ocfg->sleep_enabled; oc.sleep_max_clusters = ocfg->sleep_max_clusters; oc.sleep_max_tokens = ocfg->sleep_max_tokens;
+            oc.update_style_focus = ocfg->update_style_focus; oc.provenance_check = ocfg->provenance_check;
+            oc.provenance_fallback_episodic = ocfg->provenance_fallback_episodic; if (ocfg->model) oc.model = ocfg->model;
         }
-
         mk::SessionConfig sc;
-        if (session_cfg) {
-            if (session_cfg->model) sc.model = session_cfg->model;
-            if (session_cfg->persona_prompt) sc.persona_prompt = session_cfg->persona_prompt;
-            if (session_cfg->caller_system) sc.caller_system = session_cfg->caller_system;
-            if (session_cfg->session_id) sc.session_id = session_cfg->session_id;
-            sc.window_k = session_cfg->window_k;
-            sc.profile_max_user = session_cfg->profile_max_user;
-            sc.profile_max_ai = session_cfg->profile_max_ai;
-            sc.max_recalled_items = session_cfg->max_recalled_items;
-            sc.read_token_budget = session_cfg->read_token_budget;
-            sc.reply_max_tokens = session_cfg->reply_max_tokens;
-            sc.reply_temperature = session_cfg->reply_temperature;
-            sc.full_context_max_tool_chars = session_cfg->full_context_max_tool_chars;
-            sc.auto_sleep_enabled = session_cfg->auto_sleep_enabled;
-            sc.auto_sleep_min_turns = session_cfg->auto_sleep_min_turns;
-            sc.auto_sleep_pressure = session_cfg->auto_sleep_pressure;
-            sc.auto_sleep_idle_seconds = session_cfg->auto_sleep_idle_seconds;
-            if (session_cfg->reply_reasoning_effort && session_cfg->reply_reasoning_effort[0]) {
-                sc.reply_reasoning_effort = session_cfg->reply_reasoning_effort;
-            }
+        if (secfg) {
+            if (secfg->model) sc.model = secfg->model; if (secfg->persona_prompt) sc.persona_prompt = secfg->persona_prompt;
+            if (secfg->caller_system) sc.caller_system = secfg->caller_system; if (secfg->session_id) sc.session_id = secfg->session_id;
+            sc.window_k = secfg->window_k; sc.profile_max_user = secfg->profile_max_user; sc.profile_max_ai = secfg->profile_max_ai;
+            sc.max_recalled_items = secfg->max_recalled_items; sc.read_token_budget = secfg->read_token_budget;
+            sc.reply_max_tokens = secfg->reply_max_tokens; sc.reply_temperature = secfg->reply_temperature;
+            sc.full_context_max_tool_chars = secfg->full_context_max_tool_chars; sc.auto_sleep_enabled = secfg->auto_sleep_enabled;
+            sc.auto_sleep_min_turns = secfg->auto_sleep_min_turns; sc.auto_sleep_pressure = secfg->auto_sleep_pressure;
+            sc.auto_sleep_idle_seconds = secfg->auto_sleep_idle_seconds;
+            if (secfg->reply_reasoning_effort && secfg->reply_reasoning_effort[0]) sc.reply_reasoning_effort = secfg->reply_reasoning_effort;
         }
+        auto h = std::make_unique<mk_session>(); h->impl = std::make_unique<mk::Session>(std::move(store), std::make_shared<mk::LLMClient>(lc), sc, oc); *out = h.release();
+    );
+}
+void mk_session_destroy(mk_session_t * s) { delete s; }
 
-        auto handle = std::make_unique<mk_session>();
-        handle->impl = std::make_unique<mk::Session>(std::move(store), std::move(llm), sc, oc);
-        *out_session = handle.release();
+mk_status_t mk_session_recall(mk_session_t * s, const char * q, bool rh, int32_t mi, int32_t tb, mk_read_result_t * out) {
+    MK_CHECK(s && s->impl && q && out, "null arg"); std::memset(out, 0, sizeof(*out));
+    try {
+        clear_error();
+        auto pkg = s->impl->recall(q, rh, mi > 0 ? std::optional<int32_t>(mi) : std::nullopt, tb > 0 ? std::optional<int32_t>(tb) : std::nullopt);
+        fill_c_read_result(pkg.read, pkg.profile_block, pkg.recalled_block, pkg.cache_hit, out);
         return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
+    } catch (const std::exception & e) { mk_read_result_free(out); return translate_exception(e); }
+    catch (...) { mk_read_result_free(out); set_error("unknown error"); return MK_ERR_INTERNAL; }
 }
-
-void mk_session_destroy(mk_session_t * session) {
-    delete session;
+mk_status_t mk_session_ingest_turn(mk_session_t * s, const char * u, const char * a, const char * t, int32_t d, bool sodc) {
+    MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->ingest_turn_async(u ? u : "", a ? a : "", t ? t : "", d > 0 ? std::optional<int32_t>(d) : std::nullopt, sodc));
 }
-
-mk_status_t mk_session_recall(
-    mk_session_t * session,
-    const char * query,
-    bool record_hits,
-    int32_t max_items,
-    int32_t token_budget,
-    mk_read_result_t * out_result
-) {
-    if (!session || !session->impl || !query || !out_result) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    std::memset(out_result, 0, sizeof(*out_result));
-    try {
-        clear_error();
-        auto pkg = session->impl->recall(
-            query, record_hits,
-            max_items > 0 ? std::optional<int32_t>(max_items) : std::nullopt,
-            token_budget > 0 ? std::optional<int32_t>(token_budget) : std::nullopt
-        );
-        out_result->used_tokens = pkg.read.used_tokens;
-        out_result->profile_block = dup_cstr(pkg.profile_block);
-        out_result->recalled_block = dup_cstr(pkg.recalled_block);
-        out_result->cache_hit = pkg.cache_hit;
-        if (!pkg.read.selected_iids.empty()) {
-            out_result->n_selected = pkg.read.selected_iids.size();
-            out_result->selected_iids = static_cast<uint16_t *>(std::malloc(pkg.read.selected_iids.size() * sizeof(uint16_t)));
-            std::memcpy(out_result->selected_iids, pkg.read.selected_iids.data(), pkg.read.selected_iids.size() * sizeof(uint16_t));
-        }
-        if (!pkg.read.hits.empty()) {
-            out_result->n_hits = pkg.read.hits.size();
-            out_result->hits = static_cast<mk_read_hit_t *>(std::calloc(pkg.read.hits.size(), sizeof(mk_read_hit_t)));
-            for (size_t i = 0; i < pkg.read.hits.size(); ++i) {
-                const auto & h = pkg.read.hits[i];
-                auto & dst = out_result->hits[i];
-                dst.item_id = h.item_id;
-                dst.text = dup_cstr(h.text);
-                dst.kind = static_cast<mk_item_kind_t>(h.kind);
-                dst.src = static_cast<mk_item_src_t>(h.src);
-                dst.owner = static_cast<mk_item_owner_t>(h.owner);
-                dst.tier = static_cast<mk_item_tier_t>(h.tier);
-                dst.day = h.day;
-                dst.created = h.created;
-                dst.n_tokens = h.n_tokens;
-                dst.dense_score = h.dense_score;
-                dst.sparse_score = h.sparse_score;
-                dst.hop_score = h.hop_score;
-                dst.coarse_score = h.coarse_score;
-                dst.rerank_score = h.rerank_score;
-                dst.is_history = h.is_history;
-                dst.superseded_day = h.superseded_day;
-                if (!h.entities.empty()) {
-                    dst.n_entities = h.entities.size();
-                    dst.entities = static_cast<char **>(std::calloc(h.entities.size(), sizeof(char *)));
-                    for (size_t e = 0; e < h.entities.size(); ++e) dst.entities[e] = dup_cstr(h.entities[e]);
-                }
-            }
-        }
-        return MK_OK;
-    } catch (const std::exception & e) {
-        mk_read_result_free(out_result);
-        return translate_exception(e);
-    } catch (...) {
-        mk_read_result_free(out_result);
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
+mk_status_t mk_session_prefetch(mk_session_t * s, const char * txt, int32_t mi, int32_t tb) {
+    MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->prefetch(txt ? txt : "", mi > 0 ? std::optional<int32_t>(mi) : std::nullopt, tb > 0 ? std::optional<int32_t>(tb) : std::nullopt));
 }
-
-mk_status_t mk_session_ingest_turn(
-    mk_session_t * session,
-    const char * user_text,
-    const char * assistant_text,
-    const char * tool_text,
-    int32_t day,
-    bool sleep_on_day_change
-) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        session->impl->ingest_turn_async(
-            user_text ? user_text : "",
-            assistant_text ? assistant_text : "",
-            tool_text ? tool_text : "",
-            day > 0 ? std::optional<int32_t>(day) : std::nullopt,
-            sleep_on_day_change
-        );
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
+mk_status_t mk_session_wait_prefetch(mk_session_t * s) { MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->wait_prefetch()); }
+mk_status_t mk_session_pause(mk_session_t * s) { MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->pause()); }
+mk_status_t mk_session_resume(mk_session_t * s) { MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->resume()); }
+bool mk_session_is_paused(const mk_session_t * s) { return s && s->impl && s->impl->is_paused(); }
+mk_status_t mk_session_set_gpu_priority(mk_session_t * s, mk_gpu_priority_t p) { MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->set_gpu_priority(int32_t(p))); }
+mk_status_t mk_session_set_cpu_affinity(mk_session_t * s, const int32_t * cpus, size_t n, int32_t nt) {
+    MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->set_cpu_affinity((cpus && n) ? std::vector<int32_t>(cpus, cpus + n) : std::vector<int32_t>{}, nt));
 }
-
-mk_status_t mk_session_prefetch(
-    mk_session_t * session,
-    const char * partial_text,
-    int32_t max_items,
-    int32_t token_budget
-) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        session->impl->prefetch(
-            partial_text ? partial_text : "",
-            max_items > 0 ? std::optional<int32_t>(max_items) : std::nullopt,
-            token_budget > 0 ? std::optional<int32_t>(token_budget) : std::nullopt
-        );
-        return MK_OK;
-    } catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+mk_status_t mk_session_drain(mk_session_t * s) { MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->drain()); }
+size_t mk_session_pending_queue(const mk_session_t * s) { return (s && s->impl) ? s->impl->pending_queue_size() : 0; }
+double mk_session_pressure(const mk_session_t * s) {
+    if (!s || !s->impl) { set_error("null session"); return 0.0; }
+    try { clear_error(); return s->impl->store().pressure(); } catch (const std::exception & e) { set_error(e.what()); return 0.0; }
 }
-
-mk_status_t mk_session_wait_prefetch(mk_session_t * session) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try { clear_error(); session->impl->wait_prefetch(); return MK_OK; }
-    catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-mk_status_t mk_session_pause(mk_session_t * session) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try { clear_error(); session->impl->pause(); return MK_OK; }
-    catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-mk_status_t mk_session_resume(mk_session_t * session) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try { clear_error(); session->impl->resume(); return MK_OK; }
-    catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-bool mk_session_is_paused(const mk_session_t * session) {
-    if (!session || !session->impl) return false;
-    return session->impl->is_paused();
-}
-
-mk_status_t mk_session_set_gpu_priority(mk_session_t * session, mk_gpu_priority_t priority) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        session->impl->set_gpu_priority(static_cast<int32_t>(priority));
-        return MK_OK;
-    } catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-mk_status_t mk_session_set_cpu_affinity(
-    mk_session_t * session,
-    const int32_t * cpus,
-    size_t n_cpus,
-    int32_t n_threads
-) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        std::vector<int32_t> vec;
-        if (cpus && n_cpus > 0) vec.assign(cpus, cpus + n_cpus);
-        session->impl->set_cpu_affinity(vec, n_threads);
-        return MK_OK;
-    } catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-mk_status_t mk_session_drain(mk_session_t * session) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try { clear_error(); session->impl->drain(); return MK_OK; }
-    catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-size_t mk_session_pending_queue(const mk_session_t * session) {
-    if (!session || !session->impl) return 0;
-    return session->impl->pending_queue_size();
-}
-
-double mk_session_pressure(const mk_session_t * session) {
-    if (!session || !session->impl) {
-        set_error("null session");
-        return 0.0;
-    }
-    try {
-        clear_error();
-        return session->impl->store().pressure();
-    } catch (const std::exception & e) {
-        set_error(e.what());
-        return 0.0;
-    } catch (...) {
-        set_error("unknown error");
-        return 0.0;
-    }
-}
-
-mk_status_t mk_session_verify_invariants(const mk_session_t * session) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        session->impl->store().verify_invariants();
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_status_t mk_session_get_recent_turns(
-    const mk_session_t * session,
-    mk_recent_turn_t ** out_turns,
-    size_t * out_n_turns
-) {
-    if (!session || !session->impl || !out_turns || !out_n_turns) {
-        set_error("null argument");
-        return MK_ERR_INVALID_ARG;
-    }
-    *out_turns = nullptr;
-    *out_n_turns = 0;
-    try {
-        clear_error();
-        std::vector<mk::Turn> turns = session->impl->recent_turns();
-        if (turns.empty()) {
-            return MK_OK;
-        }
+mk_status_t mk_session_verify_invariants(const mk_session_t * s) { MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->store().verify_invariants()); }
+mk_status_t mk_session_get_recent_turns(const mk_session_t * s, mk_recent_turn_t ** out_t, size_t * out_n) {
+    MK_CHECK(s && s->impl && out_t && out_n, "null arg"); *out_t = nullptr; *out_n = 0;
+    MK_TRY(
+        auto turns = s->impl->recent_turns(); if (turns.empty()) return MK_OK;
         auto * arr = static_cast<mk_recent_turn_t *>(std::calloc(turns.size(), sizeof(mk_recent_turn_t)));
-        if (!arr) {
-            set_error("out of memory");
-            return MK_ERR_INTERNAL;
-        }
+        if (!arr) { set_error("out of memory"); return MK_ERR_INTERNAL; }
         for (size_t i = 0; i < turns.size(); ++i) {
-            arr[i].day = turns[i].day;
-            arr[i].user = dup_cstr(turns[i].user);
-            arr[i].assistant = dup_cstr(turns[i].assistant);
-            arr[i].tool = dup_cstr(turns[i].tool);
-            if (!arr[i].user || !arr[i].assistant || !arr[i].tool) {
-                mk_recent_turns_free(arr, turns.size());
-                set_error("out of memory");
-                return MK_ERR_INTERNAL;
-            }
+            arr[i] = {turns[i].day, dup_cstr(turns[i].user), dup_cstr(turns[i].assistant), dup_cstr(turns[i].tool)};
+            if (!arr[i].user || !arr[i].assistant || !arr[i].tool) { mk_recent_turns_free(arr, turns.size()); set_error("out of memory"); return MK_ERR_INTERNAL; }
         }
-        *out_turns = arr;
-        *out_n_turns = turns.size();
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
+        *out_t = arr; *out_n = turns.size();
+    );
 }
-
-void mk_recent_turns_free(mk_recent_turn_t * turns, size_t n_turns) {
-    if (!turns) return;
-    for (size_t i = 0; i < n_turns; ++i) {
-        std::free(turns[i].user);
-        std::free(turns[i].assistant);
-        std::free(turns[i].tool);
-    }
-    std::free(turns);
+void mk_recent_turns_free(mk_recent_turn_t * t, size_t n) {
+    if (!t) return;
+    for (size_t i = 0; i < n; ++i) { std::free(t[i].user); std::free(t[i].assistant); std::free(t[i].tool); }
+    std::free(t);
 }
-
-mk_status_t mk_session_flush(mk_session_t * session, bool include_window) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        session->impl->flush(include_window);
-        return MK_OK;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-uint64_t mk_session_write_error_count(const mk_session_t * session) {
-    if (!session || !session->impl) return 0;
-    try {
-        return session->impl->write_error_count();
-    } catch (...) {
-        return 0;
-    }
-}
-
-mk_status_t mk_session_last_write_error(const mk_session_t * session, char ** out_msg) {
-    if (!session || !session->impl || !out_msg) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    *out_msg = nullptr;
-    try {
-        clear_error();
-        *out_msg = dup_cstr(session->impl->last_write_error());
-        return *out_msg ? MK_OK : MK_ERR_INTERNAL;
-    } catch (const std::exception & e) {
-        return translate_exception(e);
-    } catch (...) {
-        set_error("unknown error");
-        return MK_ERR_INTERNAL;
-    }
-}
-
-mk_status_t mk_session_advance_day(mk_session_t * session, int32_t next_day, bool consolidate) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        session->impl->advance_day(next_day > 0 ? std::optional<int32_t>(next_day) : std::nullopt, consolidate);
-        return MK_OK;
-    } catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-mk_status_t mk_session_sleep_now(mk_session_t * session, bool advance_day_after, bool flush_window) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        session->impl->sleep_now(advance_day_after, flush_window);
-        return MK_OK;
-    } catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-mk_status_t mk_session_end_day(mk_session_t * session, int32_t next_day) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        session->impl->end_day(next_day > 0 ? std::optional<int32_t>(next_day) : std::nullopt);
-        return MK_OK;
-    } catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-mk_status_t mk_session_end_session(mk_session_t * session) {
-    if (!session || !session->impl) { set_error("null session"); return MK_ERR_INVALID_ARG; }
-    try { clear_error(); session->impl->end_session(); return MK_OK; }
-    catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-mk_status_t mk_session_save(mk_session_t * session, const char * npz_path) {
-    if (!session || !session->impl || !npz_path) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    try { clear_error(); session->impl->save(npz_path); return MK_OK; }
-    catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-mk_status_t mk_session_load(mk_session_t * session, const char * npz_path) {
-    if (!session || !session->impl || !npz_path) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    try { clear_error(); session->impl->load(npz_path); return MK_OK; }
-    catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
-}
-
-mk_status_t mk_session_snapshot_hash(mk_session_t * session, char out_hex[65]) {
-    if (!session || !session->impl || !out_hex) { set_error("null argument"); return MK_ERR_INVALID_ARG; }
-    try {
-        clear_error();
-        session->impl->drain();
-        std::string h = session->impl->store().snapshot_hash();
-        std::memcpy(out_hex, h.data(), 64);
-        out_hex[64] = '\0';
-        return MK_OK;
-    } catch (const std::exception & e) { return translate_exception(e); }
-    catch (...) { set_error("unknown error"); return MK_ERR_INTERNAL; }
+mk_status_t mk_session_flush(mk_session_t * s, bool iw) { MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->flush(iw)); }
+uint64_t mk_session_write_error_count(const mk_session_t * s) { return (s && s->impl) ? s->impl->write_error_count() : 0; }
+mk_status_t mk_session_last_write_error(const mk_session_t * s, char ** out) { MK_CHECK(s && s->impl && out, "null arg"); *out = nullptr; MK_TRY(*out = dup_cstr(s->impl->last_write_error()); if (!*out) return MK_ERR_INTERNAL); }
+mk_status_t mk_session_advance_day(mk_session_t * s, int32_t nd, bool con) { MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->advance_day(nd > 0 ? std::optional<int32_t>(nd) : std::nullopt, con)); }
+mk_status_t mk_session_sleep_now(mk_session_t * s, bool ada, bool fw) { MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->sleep_now(ada, fw)); }
+mk_status_t mk_session_end_day(mk_session_t * s, int32_t nd) { MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->end_day(nd > 0 ? std::optional<int32_t>(nd) : std::nullopt)); }
+mk_status_t mk_session_end_session(mk_session_t * s) { MK_CHECK(s && s->impl, "null session"); MK_TRY(s->impl->end_session()); }
+mk_status_t mk_session_save(mk_session_t * s, const char * p) { MK_CHECK(s && s->impl && p, "null arg"); MK_TRY(s->impl->save(p)); }
+mk_status_t mk_session_load(mk_session_t * s, const char * p) { MK_CHECK(s && s->impl && p, "null arg"); MK_TRY(s->impl->load(p)); }
+mk_status_t mk_session_snapshot_hash(mk_session_t * s, char out[65]) {
+    MK_CHECK(s && s->impl && out, "null arg"); MK_TRY(s->impl->drain(); std::string h = s->impl->store().snapshot_hash(); std::memcpy(out, h.data(), 64); out[64] = '\0');
 }
 
 }  // extern "C"
