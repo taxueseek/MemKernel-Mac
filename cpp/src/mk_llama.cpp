@@ -446,6 +446,7 @@ std::vector<float> LlamaReranker::score_shared_prefix(
     const PauseCheckFn & pc, GpuPauseGate * gate
 ) {
     llama_memory_t mem = llama_get_memory(ctx_);
+    auto reset_kv_and_cache = [&]() { cached_prefix_ids_.clear(); llama_memory_clear(mem, false); };
     const int32_t P = int32_t(p_ids.size()), max_bt = int32_t(llama_n_ubatch(ctx_)), max_ct = int32_t(llama_n_ctx(ctx_));
     int32_t lcp = 0; const int32_t prev_p = int32_t(cached_prefix_ids_.size());
     while (lcp < P && lcp < prev_p && p_ids[size_t(lcp)] == cached_prefix_ids_[size_t(lcp)]) ++lcp;
@@ -464,12 +465,14 @@ std::vector<float> LlamaReranker::score_shared_prefix(
             add_seq_tokens(batch_, c + 1, p_ids.data() + lcp, size_t(q_diff), lcp);
             add_seq_tokens(batch_, c + 1, tails[size_t(c)].data(), tails[size_t(c)].size(), P);
         }
-        if (int32_t rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_); rc != 0)
+        if (int32_t rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_); rc != 0) {
+            reset_kv_and_cache();
             throw std::runtime_error("LlamaReranker: fused decode failed rc=" + std::to_string(rc));
+        }
         std::vector<float> out(tails.size(), 0.0f);
         for (int32_t c = 0; c < B_all; ++c) {
             const float * pr = llama_get_embeddings_seq(ctx_, c + 1);
-            if (!pr) throw std::runtime_error("LlamaReranker: null fused rank output");
+            if (!pr) { reset_kv_and_cache(); throw std::runtime_error("LlamaReranker: null fused rank output"); }
             out[size_t(c)] = pr[0];
             llama_memory_seq_rm(mem, c + 1, -1, -1);
         }
@@ -484,7 +487,8 @@ std::vector<float> LlamaReranker::score_shared_prefix(
             llama_batch_ext_clear(batch_);
             add_seq_tokens(batch_, 0, p_ids.data() + lcp, size_t(P - lcp), lcp);
             if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_) != 0) {
-                cached_prefix_ids_.clear(); throw std::runtime_error("LlamaReranker: prefix decode failed");
+                reset_kv_and_cache();
+                throw std::runtime_error("LlamaReranker: prefix decode failed");
             }
         }
         cached_prefix_ids_ = p_ids;
@@ -510,11 +514,13 @@ std::vector<float> LlamaReranker::score_shared_prefix(
             const auto & tail = tails[order[idx + size_t(c)]];
             add_seq_tokens(batch_, c + 1, tail.data(), tail.size(), P);
         }
-        if (int32_t rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_); rc != 0)
+        if (int32_t rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_); rc != 0) {
+            reset_kv_and_cache();
             throw std::runtime_error("LlamaReranker: tail decode failed rc=" + std::to_string(rc));
+        }
         for (int32_t c = 0; c < B; ++c) {
             const float * pr = llama_get_embeddings_seq(ctx_, c + 1);
-            if (!pr) throw std::runtime_error("LlamaReranker: null rank output");
+            if (!pr) { reset_kv_and_cache(); throw std::runtime_error("LlamaReranker: null rank output"); }
             out[order[idx + size_t(c)]] = pr[0];
             llama_memory_seq_rm(mem, c + 1, -1, -1);
         }
