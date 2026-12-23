@@ -12,9 +12,10 @@
   "llm": {
     "provider": "openai_compatible",
     "base_url": "https://api.deepseek.com/v1",
-    "model": "deepseek-chat",
+    "model": "deepseek-flash",
     "api_key_env": "DEEPSEEK_API_KEY",
-    "json_schema_mode": "strict",
+    "json_schema_mode": "json_object",
+    "reasoning_effort": "none",
     "use_cache": false
   },
   "retrieval": {

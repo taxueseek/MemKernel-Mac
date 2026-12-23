@@ -161,7 +161,7 @@ mk_model_provider_t mk_model_provider_default(void) { mk_model_provider_t p{}; p
 mk_write_options_t mk_write_options_default(void) { return {MK_KIND_FACT, MK_SRC_U, MK_OWNER_USER, MK_TIER_DURABLE, nullptr, 0, MK_NONE16, 0, true}; }
 mk_read_options_t mk_read_options_default(void) { return {true, -1.0, 0, 0, -1, -1, true, true}; }
 mk_llm_config_t mk_llm_config_default(void) {
-    return {"openai_compatible", "https://api.openai.com/v1", "deepseek-chat", nullptr, "OPENAI_API_KEY", nullptr,
+    return {"openai_compatible", "https://api.openai.com/v1", "deepseek-flash", nullptr, "OPENAI_API_KEY", nullptr,
             "strict", "memkernel/1.0", ".memkernel_cache/llm", ".memkernel_cache/llm_audit.jsonl", "memkernel-default",
             nullptr, 90.0, 4, 0.02, false, false};
 }

@@ -81,11 +81,17 @@ void Session::worker_loop() {
     }
 }
 
+size_t Session::live_turns_soft_cap() const {
+    size_t keep = cfg_.window_k > 0 ? size_t(cfg_.window_k) : 0;
+    return std::max<size_t>(keep + size_t(std::max<int32_t>(1, ops_cfg_.evict_chunk)) * 2, 16);
+}
+
 void Session::trim_live_turns_locked() {
     size_t keep = cfg_.window_k > 0 ? size_t(cfg_.window_k) : 0;
     while (live_turns_.size() > keep && live_turns_.front().seq <= flushed_through_seq_) live_turns_.pop_front();
-    size_t cap = std::max<size_t>(keep + size_t(std::max<int32_t>(1, ops_cfg_.evict_chunk)) * 2, 16);
-    while (live_turns_.size() > cap) live_turns_.pop_front();
+    // Never drop turns still awaiting commit; only bound turns whose commit already failed.
+    size_t cap = live_turns_soft_cap();
+    while (live_turns_.size() > cap && live_turns_.front().seq <= failed_through_seq_) live_turns_.pop_front();
 }
 
 void Session::mark_flushed_through(uint64_t max_seq, bool clear_w) {
@@ -101,7 +107,17 @@ void Session::flush_pending_worker(bool force, bool clear_w) {
     auto batch = std::move(pending_flush_); pending_flush_.clear();
     uint64_t mseq = 0; for (uint64_t s : pending_seqs_) mseq = std::max(mseq, s);
     pending_seqs_.clear();
-    updater_.process(*store_, batch, cfg_.session_id, prev_flushed_);
+    try {
+        if (!updater_.process(*store_, batch, cfg_.session_id, prev_flushed_).parse_ok) {
+            record_write_error(std::make_exception_ptr(
+                std::runtime_error("memory extraction returned no valid JSON; batch not stored")));
+        }
+    } catch (...) {
+        std::lock_guard<std::mutex> lk(win_mu_);
+        failed_through_seq_ = std::max(failed_through_seq_, mseq);
+        trim_live_turns_locked();
+        throw;
+    }
     mark_flushed_through(mseq, clear_w);
     if (batch.size() > 2) prev_flushed_.assign(batch.end() - 2, batch.end());
     else prev_flushed_ = std::move(batch);
@@ -291,7 +307,10 @@ json Session::build_messages(const std::string & user, const std::string & tool,
     const auto & prof = pre_prof ? *pre_prof : (owned = store_->build_profile_sections(cfg_.profile_max_user, cfg_.profile_max_ai));
     json msgs = json::array({{{"role", "system"}, {"content", build_system_prompt(cfg_.persona_prompt, cfg_.caller_system, format_profile_block(prof))}}});
     if (iw) {
-        for (const auto & t : recent_turns()) {
+        const std::vector<Turn> hist = recent_turns();
+        const size_t cap = live_turns_soft_cap();
+        for (size_t i = hist.size() > cap ? hist.size() - cap : 0; i < hist.size(); ++i) {
+            const Turn & t = hist[i];
             if (auto u = format_turn_user_content(t.user, t.tool, "", size_t(cfg_.full_context_max_tool_chars)); !u.empty()) msgs.push_back({{"role", "user"}, {"content", u}});
             if (!t.assistant.empty()) msgs.push_back({{"role", "assistant"}, {"content", t.assistant}});
         }
@@ -403,7 +422,7 @@ void Session::load(const std::string & p) {
     drain();
     recent_turns_.clear(); recent_seqs_.clear(); pending_flush_.clear(); pending_seqs_.clear();
     prev_flushed_.clear(); recent_user_notes_.clear();
-    { std::lock_guard<std::mutex> lk(win_mu_); live_turns_.clear(); flushed_through_seq_ = 0; }
+    { std::lock_guard<std::mutex> lk(win_mu_); live_turns_.clear(); flushed_through_seq_ = 0; failed_through_seq_ = 0; }
     store_->load(p);
     cur_day_ = store_->cur_day(); cur_day_atomic_.store(cur_day_);
 }

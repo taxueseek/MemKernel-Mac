@@ -128,6 +128,7 @@ private:
     bool should_auto_sleep_worker() const;
     void maybe_auto_sleep_worker();
     void push_turn_worker(const Turn & t, uint64_t live_seq);
+    size_t live_turns_soft_cap() const;
     void trim_live_turns_locked();
     void mark_flushed_through(uint64_t max_seq, bool clear_window);
 
@@ -140,7 +141,7 @@ private:
 
     mutable std::mutex win_mu_;
     std::deque<LiveTurn> live_turns_;
-    uint64_t next_live_seq_ = 1, flushed_through_seq_ = 0;
+    uint64_t next_live_seq_ = 1, flushed_through_seq_ = 0, failed_through_seq_ = 0;
 
     int32_t cur_day_ = 1, turn_counter_ = 0, turns_since_sleep_ = 0;
     std::atomic<int32_t> cur_day_atomic_{1}, turn_counter_atomic_{0}, turns_since_sleep_atomic_{0};

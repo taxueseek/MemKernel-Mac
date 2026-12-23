@@ -51,6 +51,19 @@ def test_env_overrides(monkeypatch):
     assert cfg.retrieval.backend == "cpu_hash"
 
 
+def test_deepseek_settings_match_what_its_api_accepts():
+    root = Path(__file__).resolve().parents[1]
+    for cfg in (
+        MemKernelConfig.from_preset(128, provider="deepseek"),
+        MemKernelConfig.from_file(root / "configs/default_128kb.json"),
+        MemKernelConfig.from_file(root / "configs/mac_metal_128kb.json"),
+    ):
+        assert cfg.llm.base_url == "https://api.deepseek.com/v1"
+        assert cfg.llm.model == "deepseek-flash"
+        assert cfg.llm.json_schema_mode == "json_object"
+        assert cfg.llm.reasoning_effort == "none"
+
+
 def test_load_default_prefers_mac_preset_and_env_config(monkeypatch, tmp_path: Path):
     import sys
 

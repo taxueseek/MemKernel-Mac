@@ -54,6 +54,29 @@ def test_spoken_chinese_numeral_provenance_equivalence():
     assert (not ok) and ("99999" in miss)
 
 
+def test_spoken_chinese_integer_rejects_fragments_of_longer_numbers():
+    for fact_num, source in [
+        ("2000", "活动于两千零二十六年开始。"),
+        ("4321", "端口为五万四千三百二十一。"),
+        ("50000", "端口为五万四千三百二十一。"),
+        ("1200", "一共一千二百三十四个。"),
+        ("100000", "预算是三十万。"),
+        ("5000", "预算是五千万。"),
+    ]:
+        ok, miss = check_hard_literal_provenance(f"The value is {fact_num}.", [source])
+        assert (not ok) and miss == [fact_num], (fact_num, source)
+
+    for fact_num, source in [
+        ("2000", "一共两千个。"),
+        ("2000", "两千零二十六年买了两千个。"),
+        ("2000", "端口统一两千。"),
+        ("100000", "预算是十万。"),
+        ("1234", "一共一千二百三十四个。"),
+    ]:
+        ok, miss = check_hard_literal_provenance(f"The value is {fact_num}.", [source])
+        assert ok and not miss, (fact_num, source)
+
+
 def test_sleep_style_uses_256_max_tokens():
     st = _store()
 

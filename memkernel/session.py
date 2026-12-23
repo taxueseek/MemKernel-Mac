@@ -159,6 +159,17 @@ class MemKernelSession:
 
     def drain(self) -> None:
         if self._native_sess is not None: self._native_sess.drain()
+    def flush(self, *, include_window: bool = True) -> None:
+        if self._native_sess is not None:
+            if include_window:
+                with self._lock: self.recent_turns.clear()
+            self._native_sess.flush(bool(include_window))
+    @property
+    def write_error_count(self) -> int: return int(self._native_sess.write_error_count) if self._native_sess is not None else 0
+    @property
+    def last_write_error(self) -> str: return str(self._native_sess.last_write_error) if self._native_sess is not None else ""
+    @property
+    def turns_since_sleep(self) -> int: return int(self._native_sess.turns_since_sleep) if self._native_sess is not None else 0
     def pending_queue_size(self) -> int: return int(self._native_sess.pending_queue_size()) if self._native_sess is not None else 0
 
     def ingest_turn(self, user: str, *, assistant: str = "", tool: str = "", day: Optional[int] = None, sleep_on_day_change: bool = True) -> None:
@@ -343,7 +354,7 @@ class MemKernelSession:
 
     def inspect_state(self) -> dict[str, Any]:
         base: dict[str, Any] = {"arm": self.cfg.arm, "day": self.cur_day, "turns": self.turn_counter,
-                                "turns_since_sleep": int(self._native_sess.turns_since_sleep) if self._native_sess is not None else 0,
+                                "turns_since_sleep": self.turns_since_sleep,
                                 "recent_window": len(self.recent_turns), "window_k": self.cfg.window_k, "pending_flush": self.pending_queue_size(),
                                 "auto_sleep": {"enabled": self.cfg.auto_sleep_enabled, "min_turns": self.cfg.auto_sleep_min_turns, "pressure": self.cfg.auto_sleep_pressure}}
         if self.store is not None:

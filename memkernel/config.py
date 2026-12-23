@@ -50,7 +50,7 @@ class StoreConfig:
 
 @dataclass
 class LLMConfig:
-    provider: str = "openai_compatible"; base_url: str = "https://api.openai.com/v1"; model: str = "deepseek-chat"
+    provider: str = "openai_compatible"; base_url: str = "https://api.openai.com/v1"; model: str = "deepseek-flash"
     fast_model: Optional[str] = None
     api_key: Optional[str] = None
     api_key_env: str = _ENV_O
@@ -142,7 +142,9 @@ class MemKernelConfig:
             llm.model, llm.fast_model, llm.reasoning_effort, llm.enforce_go_billing = "deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "none", True
             llm.api_key_env = _ENV_G
         elif provider == "deepseek":
-            llm.base_url, llm.model = "https://api.deepseek.com/v1", "deepseek-chat"
+            llm.base_url, llm.model = "https://api.deepseek.com/v1", "deepseek-flash"
+            llm.json_schema_mode = "json_object"
+            llm.reasoning_effort = "none"
             llm.api_key_env = _ENV_D
         elif provider == "llama_cpp":
             llm.base_url, llm.model = "http://127.0.0.1:8080/v1", "local-model"

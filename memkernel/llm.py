@@ -60,7 +60,7 @@ def _make_opts(model, max_tokens, temperature, session_id, reasoning_effort, use
 
 
 class OpenAICompatibleClient:
-    def __init__(self, *, base_url: str = "https://api.openai.com/v1", model: str = "deepseek-chat",
+    def __init__(self, *, base_url: str = "https://api.openai.com/v1", model: str = "deepseek-flash",
                  api_key: Optional[str] = None, api_key_env: str = _ENV_O, reasoning_effort: Optional[str] = None,
                  json_schema_mode: str = "strict", extra_headers: Optional[dict[str, str]] = None, user_agent: str = "memkernel/0.1",
                  cache_dir: Optional[Path | str] = ".memkernel_cache/llm", audit_path: Optional[Path | str] = ".memkernel_cache/llm_audit.jsonl",

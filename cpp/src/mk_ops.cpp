@@ -301,7 +301,30 @@ int cp_equiv(const std::string & cp) {
     return (cp == "二" || cp == "两") ? 3 : 0;
 }
 
-bool contains_cp_variant(const std::vector<std::string> & hay, const std::vector<std::string> & needle) {
+bool is_cn_unit(const std::string & cp) {
+    return cp == "十" || cp == "百" || cp == "千" || cp == "万" || cp == "亿";
+}
+bool is_cn_zero(const std::string & cp) { return cp == "零" || cp == "〇"; }
+bool is_cn_nonzero_digit(const std::string & cp) {
+    return cp == "一" || cp == "二" || cp == "两" || cp == "三" || cp == "四" || cp == "五" ||
+           cp == "六" || cp == "七" || cp == "八" || cp == "九";
+}
+// Reject fragments inside longer standard readings (e.g. 两千 inside 两千零二十六, 十万 inside 三十万).
+bool is_partial_cn_integer(const std::vector<std::string> & hay, size_t s, size_t len) {
+    if (s > 0) {
+        const std::string & prev = hay[s - 1];
+        if (is_cn_unit(prev) || is_cn_zero(prev)) return true;
+        if (hay[s] == "十" && prev != "一" && is_cn_nonzero_digit(prev)) return true;
+    }
+    if (s + len < hay.size()) {
+        const std::string & next = hay[s + len];
+        if (is_cn_unit(next)) return true;
+        if (is_cn_unit(hay[s + len - 1]) && (is_cn_zero(next) || is_cn_nonzero_digit(next))) return true;
+    }
+    return false;
+}
+
+bool contains_cn_integer(const std::vector<std::string> & hay, const std::vector<std::string> & needle) {
     if (needle.empty() || needle.size() > hay.size()) return false;
     for (size_t s = 0; s + needle.size() <= hay.size(); ++s) {
         bool ok = true;
@@ -311,7 +334,7 @@ bool contains_cp_variant(const std::vector<std::string> & hay, const std::vector
                 if (g == 0 || g != cp_equiv(hay[s + k])) { ok = false; break; }
             }
         }
-        if (ok) return true;
+        if (ok && !is_partial_cn_integer(hay, s, needle.size())) return true;
     }
     return false;
 }
@@ -366,7 +389,7 @@ bool spoken_number_in(const std::string & dig, const std::vector<std::string> & 
     uint64_t n = 0;
     for (char c : dig) { uint64_t d = uint64_t(c - '0'); if (n > (UINT64_MAX - d) / 10ULL) return false; n = n * 10ULL + d; }
     std::string r = cn_integer(n);
-    return !r.empty() && contains_cp_variant(hay, split_utf8_cps(r));
+    return !r.empty() && contains_cn_integer(hay, split_utf8_cps(r));
 }
 
 }  // namespace

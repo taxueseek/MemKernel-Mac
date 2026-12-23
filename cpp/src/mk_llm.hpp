@@ -21,7 +21,7 @@ class LLMRequestError : public std::runtime_error { using std::runtime_error::ru
 
 struct LLMConfig {
     std::string provider = "openai_compatible", base_url = "https://api.openai.com/v1";
-    std::string model = "deepseek-chat", fast_model, api_key;
+    std::string model = "deepseek-flash", fast_model, api_key;
     std::string api_key_env = kEnv;
     std::optional<std::string> reasoning_effort;
     std::string json_schema_mode = "strict", user_agent = "memkernel/1.0";
