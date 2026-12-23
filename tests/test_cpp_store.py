@@ -89,6 +89,10 @@ def test_c11_abi_binary():
             ROOT / "build" / "win" / "test_capi.exe",
             ROOT / "build" / "win" / "Release" / "test_capi.exe",
         ]
+    elif sys.platform == "darwin":
+        candidates = [
+            ROOT / "build" / "mac" / "test_capi",
+        ]
     else:
         candidates = [
             ROOT / "build" / "linux" / "test_capi",

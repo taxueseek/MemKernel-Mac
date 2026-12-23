@@ -264,31 +264,41 @@ class MemKernelSession:
                     return txt
         return (self.cfg.persona_prompt or DEFAULT_PERSONA_PROMPT).strip()
 
-    def _format_profile_block(self) -> str:
+    def _get_profile_sections(self):
         if self.store is None:
-            return ""
-        prof = self.store._native.build_profile_sections(
+            return None
+        return self.store._native.build_profile_sections(
             int(self.cfg.profile_max_user),
             int(self.cfg.profile_max_ai),
         )
+
+    def _format_profile_block(self, prof=None) -> str:
+        if prof is None:
+            prof = self._get_profile_sections()
+        if prof is None:
+            return ""
         return str(_N.format_profile_block(prof))
 
-    def _build_system_prompt(self) -> str:
+    def _build_system_prompt(self, prof=None) -> str:
         return str(_N.build_system_prompt(
             self._resolve_persona_prompt(),
             str(self.cfg.caller_system or ""),
-            self._format_profile_block(),
+            self._format_profile_block(prof),
         ))
 
     @staticmethod
-    def _format_recalled_block(hits: Sequence[dict[str, Any]]) -> str:
+    def _format_recalled_block(hits: Sequence[dict[str, Any]], *, profile_texts: Optional[set[str]] = None) -> str:
         if not hits:
             return ""
         ordered = sorted(hits, key=lambda h: (int(h.get("day", 0)), int(h.get("created", 0)), int(h.get("item_id", 0))))
         lines = []
         for h in ordered:
+            if profile_texts and not h.get("is_history") and str(h.get("text", "")) in profile_texts:
+                continue
             hist_tag = f", SUPERSEDED on day={h['superseded_day']}" if h.get("is_history") else ""
             lines.append(f"- [src={h['src']}, day={h['day']}{hist_tag}] {h['text']}")
+        if not lines:
+            return ""
         return "<recalled_memory>\n" + "\n".join(lines) + "\n</recalled_memory>"
 
     def _format_turn_user_content(self, user: str, tool: str = "", recalled_block: str = "") -> str:
@@ -307,7 +317,11 @@ class MemKernelSession:
         recalled_hits: Sequence[dict[str, Any]] = (),
         include_window: bool = True,
     ) -> list[dict[str, Any]]:
-        msgs: list[dict[str, Any]] = [{"role": "system", "content": self._build_system_prompt()}]
+        prof = self._get_profile_sections()
+        profile_texts: Optional[set[str]] = None
+        if prof is not None:
+            profile_texts = set(prof.user_core) | set(prof.assistant_identity)
+        msgs: list[dict[str, Any]] = [{"role": "system", "content": self._build_system_prompt(prof)}]
         if self.cfg.arm == "full_context":
             history = self.all_turns
         elif include_window and self.cfg.window_k > 0:
@@ -322,7 +336,7 @@ class MemKernelSession:
             if t.assistant:
                 msgs.append({"role": "assistant", "content": t.assistant})
 
-        rec_block = self._format_recalled_block(recalled_hits)
+        rec_block = self._format_recalled_block(recalled_hits, profile_texts=profile_texts)
         msgs.append({"role": "user", "content": self._format_turn_user_content(user, tool=tool, recalled_block=rec_block)})
         return msgs
 
@@ -456,14 +470,16 @@ class MemKernelSession:
         sys_parts = []
         if self.cfg.caller_system.strip():
             sys_parts.append(self.cfg.caller_system.strip())
+        prof_sec = self._get_profile_sections() if include_profile else None
+        profile_texts = (set(prof_sec.user_core) | set(prof_sec.assistant_identity)) if prof_sec is not None else None
         if include_profile:
-            prof = self._format_profile_block()
+            prof = self._format_profile_block(prof_sec)
             if prof:
                 sys_parts.append(prof)
         return SubagentBrief(
             task=task,
             system_constraints="\n\n".join(sys_parts),
-            recalled_context=self._format_recalled_block(recs),
+            recalled_context=self._format_recalled_block(recs, profile_texts=profile_texts),
             recalled_items=recs,
             trace=trace,
         )
@@ -516,10 +532,12 @@ class MemKernelSession:
     ) -> dict[str, Any]:
         """Real-time recall: returns cached prefetch immediately on exact match, else recalls fresh."""
         recs, trace = self._retrieve(query, record_hits=record_hits, max_items=max_items, token_budget=token_budget)
+        prof_sec = self._get_profile_sections()
+        profile_texts = (set(prof_sec.user_core) | set(prof_sec.assistant_identity)) if prof_sec is not None else None
         return {
             "hits": recs,
-            "profile_block": self._format_profile_block(),
-            "recalled_block": self._format_recalled_block(recs),
+            "profile_block": self._format_profile_block(prof_sec),
+            "recalled_block": self._format_recalled_block(recs, profile_texts=profile_texts),
             "cache_hit": bool(trace.get("cache_hit", False)),
             "trace": trace,
         }

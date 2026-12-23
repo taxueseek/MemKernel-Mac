@@ -350,10 +350,26 @@ std::string format_profile_block(const ProfileSections & prof) {
     return out;
 }
 
-std::string format_recalled_block(const std::vector<ReadHit> & hits) {
+std::string format_recalled_block(
+    const std::vector<ReadHit> & hits,
+    const ProfileSections * dedup_profile
+) {
     if (hits.empty()) return "";
-    std::vector<size_t> order(hits.size());
-    std::iota(order.begin(), order.end(), 0);
+    std::unordered_set<std::string> in_profile;
+    if (dedup_profile) {
+        in_profile.reserve(dedup_profile->user_core.size() + dedup_profile->assistant_identity.size());
+        for (const auto & s : dedup_profile->user_core) in_profile.insert(s);
+        for (const auto & s : dedup_profile->assistant_identity) in_profile.insert(s);
+    }
+    std::vector<size_t> order;
+    order.reserve(hits.size());
+    for (size_t i = 0; i < hits.size(); ++i) {
+        if (!in_profile.empty() && !hits[i].is_history && in_profile.count(hits[i].text)) {
+            continue;
+        }
+        order.push_back(i);
+    }
+    if (order.empty()) return "";
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
         if (hits[a].day != hits[b].day) return hits[a].day < hits[b].day;
         if (hits[a].created != hits[b].created) return hits[a].created < hits[b].created;
@@ -446,7 +462,7 @@ std::vector<ChatMessage> build_probe_messages(
 ) {
     std::string prof_block = format_profile_block(profile);
     std::string sys_prompt = build_system_prompt(persona_prompt, caller_system, prof_block);
-    std::string rec_block = format_recalled_block(hits);
+    std::string rec_block = format_recalled_block(hits, &profile);
     std::string usr_content = format_turn_user_content(query, "", rec_block);
     return {
         ChatMessage{"system", std::move(sys_prompt)},

@@ -350,7 +350,10 @@ extern const char * const kDefaultPersonaPrompt;
 extern const char * const kKernelProtocolSys;
 
 std::string format_profile_block(const ProfileSections & prof);
-std::string format_recalled_block(const std::vector<ReadHit> & hits);
+std::string format_recalled_block(
+    const std::vector<ReadHit> & hits,
+    const ProfileSections * dedup_profile = nullptr
+);
 std::string format_turn_user_content(
     const std::string & user,
     const std::string & tool = "",

@@ -237,3 +237,28 @@ def test_reply_reasoning_effort_default_zero_regression_and_write_read_separatio
         assert r["payload"].get("reasoning_effort") == "none", f"background call {r['tag']} leaked effort: {r['payload']}"
     s_off.close()
     s_on.close()
+
+
+def test_profile_dedup_in_recalled_memory_saves_tokens():
+    """Facts already pinned in <profile> must not be duplicated verbatim inside <recalled_memory>."""
+    sess, llm = _make_session("memkernel", window_k=0, max_recalled_items=6, auto_sleep_enabled=False)
+    assert sess.store is not None
+    core_fact = "svc-auth must keep TLS 1.3 enabled and listen on port 54321."
+    tool_fact = "svc-auth staging mirror runs in eu-west-1."
+    sess.store.write_item(core_fact, src="U", owner="user", tier="core", entities=["svc-auth", "tls", "port"])
+    sess.store.write_item(tool_fact, src="T", owner="tool", tier="durable", entities=["svc-auth", "staging"])
+
+    res = sess.chat("What TLS version, port, and staging region does svc-auth use?")
+    sess.drain()
+    # Public recall API still reports the recalled items intact
+    assert any(core_fact in h["text"] for h in res.recalled)
+
+    reply_call = [c for c in llm.calls if c.get("tag") == "chat"][-1]
+    sys_msg = reply_call["messages"][0]["content"]
+    usr_msg = reply_call["messages"][-1]["content"]
+    assert "<profile>" in sys_msg and core_fact in sys_msg
+    assert tool_fact not in sys_msg
+    # Core fact already in <profile> must NOT be repeated inside <recalled_memory>, while non-profile tool_fact stays
+    assert core_fact not in usr_msg
+    assert "<recalled_memory>" in usr_msg and tool_fact in usr_msg
+    sess.close()

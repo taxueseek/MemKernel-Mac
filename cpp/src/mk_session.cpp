@@ -359,7 +359,7 @@ RecallPackage Session::run_recall_fresh(
     pkg.read = store_->read(q_clean, ro, abort_check);
     pkg.profile = store_->build_profile_sections(cfg_.profile_max_user, cfg_.profile_max_ai);
     pkg.profile_block = format_profile_block(pkg.profile);
-    pkg.recalled_block = format_recalled_block(pkg.read.hits);
+    pkg.recalled_block = format_recalled_block(pkg.read.hits, &pkg.profile);
     pkg.cache_hit = false;
     return pkg;
 }
@@ -557,9 +557,13 @@ json Session::build_messages(
     const std::string & user,
     const std::string & tool,
     const std::vector<ReadHit> & recalled_hits,
-    bool include_window
+    bool include_window,
+    const ProfileSections * prebuilt_profile
 ) const {
-    auto prof = store_->build_profile_sections(cfg_.profile_max_user, cfg_.profile_max_ai);
+    ProfileSections owned_prof;
+    const ProfileSections & prof = prebuilt_profile
+        ? *prebuilt_profile
+        : (owned_prof = store_->build_profile_sections(cfg_.profile_max_user, cfg_.profile_max_ai));
     std::string sys_prompt = build_system_prompt(cfg_.persona_prompt, cfg_.caller_system, format_profile_block(prof));
     json msgs = json::array();
     msgs.push_back({{"role", "system"}, {"content", sys_prompt}});
@@ -573,7 +577,7 @@ json Session::build_messages(
         }
     }
 
-    std::string rec_block = format_recalled_block(recalled_hits);
+    std::string rec_block = format_recalled_block(recalled_hits, &prof);
     msgs.push_back({
         {"role", "user"},
         {"content", format_turn_user_content(user, tool, rec_block, static_cast<size_t>(cfg_.full_context_max_tool_chars))},
@@ -767,7 +771,7 @@ ChatResult Session::chat(
         end_day(*day);
     }
     auto pkg = recall(user, record_hits);
-    json msgs = build_messages(user, tool, pkg.read.hits, true);
+    json msgs = build_messages(user, tool, pkg.read.hits, true, &pkg.profile);
 
     ChatRequestOptions ro;
     ro.model = cfg_.model;
@@ -807,7 +811,7 @@ ChatResult Session::answer_probe(
     std::optional<int32_t> max_tokens
 ) {
     auto pkg = recall(query, false);
-    json msgs = build_messages(query, "", pkg.read.hits, false);
+    json msgs = build_messages(query, "", pkg.read.hits, false, &pkg.profile);
 
     ChatRequestOptions ro;
     ro.model = cfg_.model;

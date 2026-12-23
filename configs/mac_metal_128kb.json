@@ -1,0 +1,51 @@
+{
+  "store": {
+    "capacity_kb": 128,
+    "m_dense": 16,
+    "k_cand": 16,
+    "k_one_hop_reserve": 4,
+    "tau_rel": 0.05,
+    "read_token_budget": 448,
+    "low_water_online": 0.93,
+    "low_water_sleep": 0.90
+  },
+  "llm": {
+    "provider": "openai_compatible",
+    "base_url": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "json_schema_mode": "strict",
+    "use_cache": false
+  },
+  "retrieval": {
+    "backend": "llama_cpp",
+    "embed_model": "qwen3-embedding-0.6b-q8_0.gguf",
+    "rerank_model": "qwen3-reranker-0.6b-q8_0.gguf",
+    "n_gpu_layers": 999,
+    "rerank_chunk_size": 8,
+    "use_cache": false
+  },
+  "ops": {
+    "evict_chunk": 6,
+    "k_ctx": 24,
+    "sleep_max_clusters": 12,
+    "update_style_focus": true,
+    "provenance_check": true
+  },
+  "session": {
+    "arm": "memkernel",
+    "persona_prompt": "You are a helpful, direct, natural assistant for both everyday conversation and software engineering.",
+    "persona_prompt_file": null,
+    "window_k": 4,
+    "profile_max_user": 12,
+    "profile_max_ai": 6,
+    "max_recalled_items": 10,
+    "read_token_budget": 448,
+    "reply_max_tokens": 512,
+    "reply_temperature": 0.0,
+    "auto_sleep_enabled": true,
+    "auto_sleep_min_turns": 40,
+    "auto_sleep_pressure": 0.85,
+    "auto_sleep_idle_seconds": 0.0
+  }
+}

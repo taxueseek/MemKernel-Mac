@@ -118,7 +118,8 @@ public:
         const std::string & user,
         const std::string & tool = "",
         const std::vector<ReadHit> & recalled_hits = {},
-        bool include_window = true
+        bool include_window = true,
+        const ProfileSections * prebuilt_profile = nullptr
     ) const;
 
     // ---- Non-blocking async write enqueue (returns in < 0.05 ms; worker runs extraction/sleep in FIFO order)

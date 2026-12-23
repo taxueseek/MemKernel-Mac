@@ -162,13 +162,17 @@ struct CurlApi {
 private:
     static CurlApi load() {
         CurlApi a;
+#ifdef __APPLE__
+        static const char * const kLibs[] = {"/usr/lib/libcurl.4.dylib", "libcurl.4.dylib", "libcurl.dylib"};
+#else
         static const char * const kLibs[] = {"libcurl.so.4", "libcurl.so", "libcurl-gnutls.so.4"};
+#endif
         for (const char * name : kLibs) {
             a.handle = dlopen(name, RTLD_LAZY | RTLD_LOCAL);
             if (a.handle) break;
         }
         if (!a.handle) {
-            throw LLMRequestError("failed to dlopen libcurl.so.4 for HTTPS LLM requests");
+            throw LLMRequestError("failed to dlopen libcurl for HTTPS LLM requests");
         }
         auto load_sym = [&](const char * sym) {
             void * p = dlsym(a.handle, sym);

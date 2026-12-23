@@ -13,6 +13,8 @@ get_filename_component(_DEFAULT_LLAMA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../lla
 set(LLAMA_CPP_DIR "${_DEFAULT_LLAMA_DIR}" CACHE PATH "Path to local llama.cpp fork")
 if(WIN32)
     set(_DEFAULT_LLAMA_BUILD_DIR "${LLAMA_CPP_DIR}/build-memkernel-win")
+elseif(APPLE)
+    set(_DEFAULT_LLAMA_BUILD_DIR "${LLAMA_CPP_DIR}/build-memkernel-mac")
 else()
     set(_DEFAULT_LLAMA_BUILD_DIR "${LLAMA_CPP_DIR}/build-memkernel")
 endif()
@@ -35,8 +37,16 @@ find_library(GGML_BASE_LIB ggml-base PATHS ${_LLAMA_LIB_HINTS} NO_DEFAULT_PATH R
 set(MK_SYS_LIBS "")
 if(WIN32)
     list(APPEND MK_SYS_LIBS winhttp)
+elseif(APPLE)
+    list(APPEND MK_SYS_LIBS pthread)
 else()
     list(APPEND MK_SYS_LIBS pthread dl)
+endif()
+
+if(APPLE)
+    set(_MK_RPATH_ORIGIN "@loader_path")
+else()
+    set(_MK_RPATH_ORIGIN "$ORIGIN")
 endif()
 
 # Core object library shared by both C11 `memkernel` DLL/SO and Python `_native` extension
@@ -52,8 +62,8 @@ set(MK_CORE_SOURCES
     "${LLAMA_CPP_DIR}/vendor/hash/sha256/sha256.c"
 )
 
-# On Windows, llama.dll does not export internal src/unicode.cpp helpers used by mk_text.cpp.
-if(WIN32)
+# On Windows and macOS, libllama may not export internal src/unicode.cpp helpers used by mk_text.cpp.
+if(WIN32 OR APPLE)
     list(APPEND MK_CORE_SOURCES
         "${LLAMA_CPP_DIR}/src/unicode.cpp"
         "${LLAMA_CPP_DIR}/src/unicode-data.cpp"
@@ -79,6 +89,11 @@ target_compile_definitions(memkernel_core PRIVATE
     MINIZ_NO_TIME
     MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 )
+file(READ "${LLAMA_CPP_DIR}/include/llama.h" _LLAMA_H_CONTENT)
+string(FIND "${_LLAMA_H_CONTENT}" "llama_set_stream_priority" _HAS_STREAM_PRIO)
+if(NOT _HAS_STREAM_PRIO EQUAL -1)
+    target_compile_definitions(memkernel_core PRIVATE MK_HAS_STREAM_PRIORITY=1)
+endif()
 if(WIN32)
     target_compile_definitions(memkernel_core PUBLIC
         NOMINMAX
@@ -113,6 +128,8 @@ else()
     set_source_files_properties(
         third_party/miniz/miniz.c
         "${LLAMA_CPP_DIR}/vendor/hash/sha256/sha256.c"
+        "${LLAMA_CPP_DIR}/src/unicode.cpp"
+        "${LLAMA_CPP_DIR}/src/unicode-data.cpp"
         PROPERTIES COMPILE_OPTIONS "-w"
     )
 endif()
@@ -144,8 +161,8 @@ if(MSVC)
 else()
     target_compile_options(memkernel PRIVATE -Wall -Wextra -Wno-unused-parameter)
     set_target_properties(memkernel PROPERTIES
-        BUILD_RPATH "$ORIGIN:${LLAMA_BIN_DIR}"
-        INSTALL_RPATH "$ORIGIN:${LLAMA_BIN_DIR}"
+        BUILD_RPATH "${_MK_RPATH_ORIGIN}:${LLAMA_BIN_DIR}"
+        INSTALL_RPATH "${_MK_RPATH_ORIGIN}:${LLAMA_BIN_DIR}"
     )
 endif()
 set_target_properties(memkernel PROPERTIES
@@ -214,8 +231,8 @@ if(MK_BUILD_PYTHON)
     else()
         target_compile_options(_native PRIVATE -Wall -Wextra -Wno-unused-parameter)
         set_target_properties(_native PROPERTIES
-            BUILD_RPATH "$ORIGIN:${LLAMA_BIN_DIR}:${CMAKE_CURRENT_BINARY_DIR}"
-            INSTALL_RPATH "$ORIGIN:${LLAMA_BIN_DIR}"
+            BUILD_RPATH "${_MK_RPATH_ORIGIN}:${LLAMA_BIN_DIR}:${CMAKE_CURRENT_BINARY_DIR}"
+            INSTALL_RPATH "${_MK_RPATH_ORIGIN}:${LLAMA_BIN_DIR}"
         )
     endif()
     set(_PY_OUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../memkernel")

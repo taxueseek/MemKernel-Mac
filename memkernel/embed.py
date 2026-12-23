@@ -374,9 +374,10 @@ class LlamaCppEmbedder:
         cfg = mk_native.LlamaBackendConfig()
         cfg.model_path = str(p)
         cfg.n_gpu_layers = self.n_gpu_layers
-        cfg.n_ctx = 1024
-        cfg.n_batch = 1024
-        cfg.n_ubatch = 1024
+        eff_ctx = max(512, self.max_len)
+        cfg.n_ctx = eff_ctx
+        cfg.n_batch = eff_ctx
+        cfg.n_ubatch = eff_ctx
         cfg.max_len = self.max_len
         cfg.n_threads = self.n_threads
         cfg.n_threads_batch = self.n_threads
@@ -510,10 +511,11 @@ class LlamaCppReranker:
         cfg.model_path = str(p)
         cfg.n_gpu_layers = self.n_gpu_layers
         cfg.chunk_size = self.chunk_size
-        n_ctx = 2048 if self.chunk_size <= 8 else (3072 if self.chunk_size <= 32 else 4096)
+        n_ctx = max(self.max_len, 1024 if self.chunk_size <= 8 else (1536 if self.chunk_size <= 16 else 2048))
+        n_ubatch = min(n_ctx, max(512, self.chunk_size * 64))
         cfg.n_ctx = n_ctx
         cfg.n_batch = n_ctx
-        cfg.n_ubatch = n_ctx
+        cfg.n_ubatch = n_ubatch
         cfg.max_len = self.max_len
         cfg.n_threads = self.n_threads
         cfg.n_threads_batch = self.n_threads

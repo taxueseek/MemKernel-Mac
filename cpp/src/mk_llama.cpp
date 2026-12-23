@@ -25,6 +25,10 @@
 #  include <dlfcn.h>
 #  include <pthread.h>
 #  include <sched.h>
+#elif defined(__APPLE__)
+#  include <dlfcn.h>
+#  include <pthread.h>
+#  include <sys/sysctl.h>
 #endif
 
 namespace mk {
@@ -46,6 +50,14 @@ void quiet_log_cb(enum ggml_log_level level, const char * text, void * user_data
 
 int32_t resolve_threads(int32_t req) {
     if (req > 0) return req;
+#ifdef __APPLE__
+    // On Apple Silicon, using performance cores avoids E-core synchronization stalls and lowers CPU draw.
+    int32_t perf_cores = 0;
+    size_t sz = sizeof(perf_cores);
+    if (sysctlbyname("hw.perflevel0.physicalcpu", &perf_cores, &sz, nullptr, 0) == 0 && perf_cores > 0) {
+        return perf_cores;
+    }
+#endif
     int32_t hc = static_cast<int32_t>(std::thread::hardware_concurrency());
     if (hc <= 0) return 4;
     return std::max(1, hc);
@@ -200,6 +212,8 @@ using TpFreeFn = void (*)(struct ggml_threadpool *);
 
 #ifdef _WIN32
 constexpr const char * kGgmlCpuLib  = "ggml-cpu.dll";
+#elif defined(__APPLE__)
+constexpr const char * kGgmlCpuLib  = "libggml-cpu.dylib";
 #else
 constexpr const char * kGgmlCpuLib  = "libggml-cpu.so";
 #endif
@@ -213,7 +227,7 @@ void * resolve_sym_optional(const char * lib_name, const char * sym_name) {
     }
     if (!h) return nullptr;
     return reinterpret_cast<void *>(GetProcAddress(h, sym_name));
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
     void * sym = dlsym(RTLD_DEFAULT, sym_name);
     if (sym) return sym;
     if (lib_name) {
@@ -264,6 +278,7 @@ int32_t clamp_gpu_priority_level(int32_t priority_level) {
 // per-context hardware range API. The new llama.cpp stream-priority path caches one
 // CUDA stream per priority and swaps via an event (no CUDA graph flush).
 void apply_context_stream_priority(llama_context * ctx, int32_t priority_level) {
+#ifdef MK_HAS_STREAM_PRIORITY
     if (!ctx) return;
     int32_t hw_prio = 0;
     int32_t least = 0;
@@ -276,6 +291,10 @@ void apply_context_stream_priority(llama_context * ctx, int32_t priority_level) 
         }
     }
     llama_set_stream_priority(ctx, hw_prio);
+#else
+    (void)ctx;
+    (void)priority_level;
+#endif
 }
 
 }  // namespace
@@ -507,19 +526,23 @@ void LlamaEmbedder::init_context(const LlamaBackendConfig & cfg) {
     cparams.pooling_type = LLAMA_POOLING_TYPE_LAST;
     cparams.attention_type = LLAMA_ATTENTION_TYPE_CAUSAL;
     cparams.kv_unified = true;
-    // Use compact KV cache & ubatch for embedder (max_len=512; avoids 500MB wasted VRAM)
-    int32_t eff_ctx = (cfg.n_ctx > 0) ? cfg.n_ctx : 2048;
-    int32_t eff_batch = (cfg.n_batch > 0) ? cfg.n_batch : eff_ctx;
-    int32_t eff_ubatch = (cfg.n_ubatch > 0) ? cfg.n_ubatch : eff_ctx;
-    cparams.n_ctx = static_cast<uint32_t>(std::max(512, eff_ctx));
-    cparams.n_batch = static_cast<uint32_t>(std::max(512, eff_batch));
-    cparams.n_ubatch = static_cast<uint32_t>(std::max(512, eff_ubatch));
+    // Use compact KV cache & ubatch for embedder (max_len=512; avoids unnecessary GPU/unified RAM reservation)
+    const int32_t min_ctx = std::max(512, cfg.max_len > 0 ? cfg.max_len : 512);
+    int32_t eff_ctx = (cfg.n_ctx > 0) ? std::max(min_ctx, cfg.n_ctx) : min_ctx;
+    int32_t eff_batch = (cfg.n_batch > 0) ? std::min(eff_ctx, std::max(min_ctx, cfg.n_batch)) : eff_ctx;
+    int32_t eff_ubatch = (cfg.n_ubatch > 0) ? std::min(eff_batch, std::max(512, cfg.n_ubatch)) : eff_batch;
+    cparams.n_ctx = static_cast<uint32_t>(eff_ctx);
+    cparams.n_batch = static_cast<uint32_t>(eff_batch);
+    cparams.n_ubatch = static_cast<uint32_t>(eff_ubatch);
     cparams.n_seq_max = 16;
     cparams.n_threads = resolve_threads(cfg.n_threads);
     cparams.n_threads_batch = resolve_threads(cfg.n_threads_batch > 0 ? cfg.n_threads_batch : cfg.n_threads);
-    cparams.flash_attn_type = (cfg.n_gpu_layers > 0 && cfg.flash_attn)
-        ? LLAMA_FLASH_ATTN_TYPE_ENABLED
-        : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    const bool use_fa = (cfg.n_gpu_layers > 0 && cfg.flash_attn);
+    cparams.flash_attn_type = use_fa ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    if (use_fa) {
+        cparams.type_k = GGML_TYPE_Q8_0;
+        cparams.type_v = GGML_TYPE_Q8_0;
+    }
     cparams.offload_kqv = (cfg.n_gpu_layers > 0);
     cparams.op_offload = (cfg.n_gpu_layers > 0);
     cparams.no_perf = true;
@@ -657,16 +680,21 @@ std::vector<float> LlamaEmbedder::embed_full(
         std::vector<size_t> batch_orig_idx;
 
         if (seqs.size() == 1) {
-            // Single-query fast path: right-pad to small static bucket so CUDA Graphs reuse across queries
-            static constexpr int32_t kEmbBuckets[] = {32, 64, 96, 128, 192, 256, 384, 512};
             const int32_t real_len = static_cast<int32_t>(seqs[0].size());
             int32_t pad_len = real_len;
-            for (int32_t b : kEmbBuckets) {
-                if (real_len <= b && b <= max_toks) {
-                    pad_len = b;
-                    break;
+#if !defined(__APPLE__)
+            // Right-pad to static bucket only on CUDA GPU builds so CUDA Graphs reuse across queries.
+            // Apple Metal and CPU have no CUDA Graphs, so right-padding only wastes FLOPs.
+            if (cfg_.n_gpu_layers > 0) {
+                static constexpr int32_t kEmbBuckets[] = {32, 64, 96, 128, 192, 256, 384, 512};
+                for (int32_t b : kEmbBuckets) {
+                    if (real_len <= b && b <= max_toks) {
+                        pad_len = b;
+                        break;
+                    }
                 }
             }
+#endif
             for (int32_t p = 0; p < pad_len; ++p) {
                 llama_token tid = (p < real_len) ? seqs[0][static_cast<size_t>(p)] : pad_tok;
                 int32_t bi = llama_batch_ext_add_token(batch_, /*seq_id=*/0, tid);
@@ -770,11 +798,15 @@ void LlamaReranker::init_context(const LlamaBackendConfig & cfg) {
     chunk_size_ = std::max(1, std::min(32, cfg.chunk_size > 0 ? cfg.chunk_size : 8));
     max_len_ = std::max(256, cfg.max_len > 0 ? cfg.max_len : 1024);
 
-    // Ensure KV cache & ubatch can hold shared prefix + full chunk of candidate tails in 1 pass
-    int32_t min_ctx = std::max(1024, (chunk_size_ + 1) * 96 + 512);
-    int32_t n_ctx = std::max(min_ctx, cfg.n_ctx);
-    int32_t n_batch = std::max(n_ctx, cfg.n_batch);
-    int32_t n_ubatch = std::max(n_ctx, cfg.n_ubatch);
+    // Right-size KV cache and ubatch separately: score_shared_prefix packs tails up to llama_n_ubatch(),
+    // so decoupling n_ubatch from n_ctx avoids reserving oversized GPU compute buffers.
+    const int32_t min_ctx = std::max(max_len_, (chunk_size_ + 1) * 64 + 256);
+    const int32_t n_ctx = (cfg.n_ctx > 0) ? std::max(min_ctx, cfg.n_ctx) : min_ctx;
+    const int32_t default_ubatch = std::min(n_ctx, std::max(512, chunk_size_ * 64));
+    const int32_t n_ubatch = (cfg.n_ubatch > 0)
+        ? std::min(n_ctx, std::max(512, cfg.n_ubatch))
+        : default_ubatch;
+    const int32_t n_batch = std::max(n_ubatch, (cfg.n_batch > 0) ? std::min(n_ctx, cfg.n_batch) : n_ctx);
 
     llama_context_params cparams = llama_context_default_params();
     cparams.embeddings = true;
@@ -787,9 +819,12 @@ void LlamaReranker::init_context(const LlamaBackendConfig & cfg) {
     cparams.n_seq_max = static_cast<uint32_t>(chunk_size_ + 1);  // seq 0 = prefix, 1..chunk_size = tails
     cparams.n_threads = resolve_threads(cfg.n_threads);
     cparams.n_threads_batch = resolve_threads(cfg.n_threads_batch > 0 ? cfg.n_threads_batch : cfg.n_threads);
-    cparams.flash_attn_type = (cfg.n_gpu_layers > 0 && cfg.flash_attn)
-        ? LLAMA_FLASH_ATTN_TYPE_ENABLED
-        : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    const bool use_fa = (cfg.n_gpu_layers > 0 && cfg.flash_attn);
+    cparams.flash_attn_type = use_fa ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    if (use_fa) {
+        cparams.type_k = GGML_TYPE_Q8_0;
+        cparams.type_v = GGML_TYPE_Q8_0;
+    }
     cparams.offload_kqv = (cfg.n_gpu_layers > 0);
     cparams.op_offload = (cfg.n_gpu_layers > 0);
     cparams.no_perf = true;
