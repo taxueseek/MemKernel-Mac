@@ -47,12 +47,30 @@ _RE_HARD_LIT = re.compile(
 _RE_NORM_SEP = re.compile(r"[^\w\u4e00-\u9fff]+")
 
 
+def user_config_dir() -> Path:
+    """Return the per-user MemKernel config directory (XDG on macOS/Linux, APPDATA on Windows)."""
+    if os.name == "nt":
+        base = os.environ.get("APPDATA", "").strip()
+        if base:
+            return Path(base) / "memkernel"
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+        if xdg:
+            return Path(xdg).expanduser() / "memkernel"
+    return Path.home() / ".config" / "memkernel"
+
+
 def load_dotenv(path: Optional[Path] = None) -> None:
-    """Load key=value pairs from a local .env file without overriding existing env vars."""
-    candidates = [Path(path)] if path is not None else [Path.cwd() / ".env"]
+    """Load key=value pairs from .env without overriding existing env vars (cwd overrides user config dir)."""
+    candidates = [Path(path)] if path is not None else [Path.cwd() / ".env", user_config_dir() / ".env"]
+    seen: set[Path] = set()
     for p in candidates:
         if not p.exists():
             continue
+        rp = p.resolve()
+        if rp in seen:
+            continue
+        seen.add(rp)
         for raw in p.read_text(encoding="utf-8").splitlines():
             line = raw.strip()
             if not line or line.startswith("#") or "=" not in line:

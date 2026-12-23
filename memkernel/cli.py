@@ -31,8 +31,8 @@ def _cmd_audit(args) -> int:
 
 
 def _cmd_chat(args) -> int:
-    cfg = MemKernelConfig.from_file(args.config) if args.config else MemKernelConfig.from_preset(
-        args.capacity_kb, provider=args.provider
+    cfg = MemKernelConfig.load_default(
+        args.config, capacity_kb=args.capacity_kb, provider=args.provider
     )
     cfg.apply_env_overrides()
     if args.model:
@@ -95,8 +95,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     p_chat = sub.add_parser("chat", help="Start interactive terminal chat session")
     p_chat.add_argument("--config", default=None)
-    p_chat.add_argument("--provider", default="openai_compatible")
-    p_chat.add_argument("--capacity-kb", type=int, default=128)
+    p_chat.add_argument("--provider", default=None)
+    p_chat.add_argument("--capacity-kb", type=int, default=None)
     p_chat.add_argument("--model", default=None)
     p_chat.add_argument("--window-k", type=int, default=None)
     p_chat.add_argument("--load", default=None, help="Load .npz memory snapshot")

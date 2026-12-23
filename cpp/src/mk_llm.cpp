@@ -240,31 +240,46 @@ double py_round(double x, int nd) {
     return std::nearbyint(x * p) / p;
 }
 
+void load_dotenv_file(const std::filesystem::path & path) {
+    std::ifstream ifs(path);
+    if (!ifs) return;
+    std::string line;
+    auto trim = [](std::string s) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) s.erase(s.begin());
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
+        return s;
+    };
+    while (std::getline(ifs, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = trim(line.substr(0, eq));
+        std::string v = trim(line.substr(eq + 1));
+        if (v.size() >= 2 && ((v.front() == '"' && v.back() == '"') || (v.front() == '\'' && v.back() == '\''))) {
+            v = v.substr(1, v.size() - 2);
+        }
+        if (!k.empty() && !v.empty()) {
+            setenv_no_overwrite(k, v);
+        }
+    }
+}
+
 void load_dotenv_once() {
     static std::once_flag once;
     std::call_once(once, []() {
-        std::ifstream ifs(".env");
-        if (!ifs) return;
-        std::string line;
-        while (std::getline(ifs, line)) {
-            auto trim = [](std::string s) {
-                while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) s.erase(s.begin());
-                while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
-                return s;
-            };
-            line = trim(line);
-            if (line.empty() || line[0] == '#') continue;
-            auto eq = line.find('=');
-            if (eq == std::string::npos) continue;
-            std::string k = trim(line.substr(0, eq));
-            std::string v = trim(line.substr(eq + 1));
-            if (v.size() >= 2 && ((v.front() == '"' && v.back() == '"') || (v.front() == '\'' && v.back() == '\''))) {
-                v = v.substr(1, v.size() - 2);
-            }
-            if (!k.empty() && !v.empty()) {
-                setenv_no_overwrite(k, v);
-            }
+        load_dotenv_file(".env");
+#ifdef _WIN32
+        if (const char * appdata = std::getenv("APPDATA"); appdata && appdata[0]) {
+            load_dotenv_file(std::filesystem::path(appdata) / "memkernel" / ".env");
         }
+#else
+        if (const char * xdg = std::getenv("XDG_CONFIG_HOME"); xdg && xdg[0]) {
+            load_dotenv_file(std::filesystem::path(xdg) / "memkernel" / ".env");
+        } else if (const char * home = std::getenv("HOME"); home && home[0]) {
+            load_dotenv_file(std::filesystem::path(home) / ".config" / "memkernel" / ".env");
+        }
+#endif
     });
 }
 

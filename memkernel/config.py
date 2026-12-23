@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -322,6 +323,87 @@ class MemKernelConfig:
         )
         retrieval = RetrievalConfig(backend="cpu_hash" if provider == "mock" else "llama_cpp")
         return cls(store=store, llm=llm, retrieval=retrieval, ops=ops, session=session)
+
+    def apply_override_dict(self, data: dict[str, Any]) -> "MemKernelConfig":
+        """Sparse-merge an override dict onto this config without dropping untouched defaults."""
+        if not data:
+            return self
+        base = self.to_dict()
+        ov = dict(data)
+        if "capacity_kb" in ov:
+            ov.setdefault("store", {})
+            if isinstance(ov["store"], dict) and "capacity_kb" not in ov["store"] and "capacity_bytes" not in ov["store"]:
+                ov["store"] = {**ov["store"], "capacity_kb": ov["capacity_kb"]}
+        for section in ("store", "llm", "retrieval", "ops", "session"):
+            sec_ov = ov.get(section)
+            if isinstance(sec_ov, dict) and sec_ov:
+                merged = {**base.get(section, {}), **sec_ov}
+                if section == "store":
+                    if "capacity_kb" in sec_ov and "capacity_bytes" not in sec_ov:
+                        merged["capacity_bytes"] = None
+                    if ("capacity_kb" in sec_ov or "capacity_bytes" in sec_ov) and "tx_bytes" not in sec_ov:
+                        merged["tx_bytes"] = None
+                base[section] = merged
+        rebuilt = MemKernelConfig.from_dict(base)
+        self.store = rebuilt.store
+        self.llm = rebuilt.llm
+        self.retrieval = rebuilt.retrieval
+        self.ops = rebuilt.ops
+        self.session = rebuilt.session
+        return self
+
+    def apply_user_overrides(self) -> "MemKernelConfig":
+        """Apply optional sparse per-user overrides from ~/.config/memkernel/config.{json,yaml}."""
+        if os.environ.get("MEMKERNEL_NO_USER_CONFIG", "").strip().lower() in ("1", "true", "yes"):
+            return self
+        cfg_dir = C.user_config_dir()
+        for name in ("config.json", "config.yaml", "config.yml"):
+            p = cfg_dir / name
+            if not p.is_file():
+                continue
+            raw = p.read_text(encoding="utf-8")
+            if p.suffix.lower() in (".yaml", ".yml"):
+                try:
+                    import yaml
+                except ImportError as e:
+                    raise RuntimeError("PyYAML is required to read YAML configs (`pip install pyyaml`).") from e
+                data = yaml.safe_load(raw) or {}
+            else:
+                data = json.loads(raw) or {}
+            if isinstance(data, dict):
+                self.apply_override_dict(data)
+            break
+        return self
+
+    @classmethod
+    def load_default(
+        cls,
+        config_path: Optional[Path | str] = None,
+        *,
+        capacity_kb: Optional[int] = None,
+        provider: Optional[str] = None,
+    ) -> "MemKernelConfig":
+        """Resolve CLI/WebUI config: explicit path -> MEMKERNEL_CONFIG -> macOS Metal preset -> generic preset,
+        then layer optional per-user sparse overrides (~/.config/memkernel/config.json)."""
+        if config_path:
+            return cls.from_file(config_path)
+        C.load_dotenv()
+        env_cfg = os.environ.get("MEMKERNEL_CONFIG", "").strip()
+        if env_cfg and provider is None and capacity_kb is None:
+            p = Path(env_cfg).expanduser()
+            if not p.is_file():
+                repo_rel = Path(__file__).resolve().parent.parent / env_cfg
+                if repo_rel.is_file():
+                    p = repo_rel
+            return cls.from_file(p).apply_user_overrides()
+        if sys.platform == "darwin" and provider is None and capacity_kb is None:
+            mac_preset = Path(__file__).resolve().parent.parent / "configs" / "mac_metal_128kb.json"
+            if mac_preset.is_file():
+                return cls.from_file(mac_preset).apply_user_overrides()
+        cfg = cls.from_preset(capacity_kb or 128, provider=provider or "openai_compatible")
+        if provider != "mock":
+            cfg.apply_user_overrides()
+        return cfg
 
     def apply_env_overrides(self) -> "MemKernelConfig":
         """Apply optional MEMKERNEL_* environment variable overrides."""

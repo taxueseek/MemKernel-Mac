@@ -505,10 +505,9 @@ def main(argv: Optional[list[str]] = None) -> None:
     ap.add_argument("--port", type=int, default=8847)
     args = ap.parse_args(argv)
 
-    if args.config:
-        cfg = MemKernelConfig.from_file(args.config)
-    else:
-        cfg = MemKernelConfig.from_preset(args.capacity_kb or 128, provider=args.provider or "openai_compatible")
+    cfg = MemKernelConfig.load_default(
+        args.config, capacity_kb=args.capacity_kb, provider=args.provider
+    )
     cfg.apply_env_overrides()
     if args.capacity_kb is not None:
         cfg.store = StoreConfig(capacity_kb=args.capacity_kb)
