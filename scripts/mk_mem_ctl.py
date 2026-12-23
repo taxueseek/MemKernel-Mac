@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""One-command manager (`mk-mem`) to enable, disable, inspect, and test MemKernel MCP
-across Antigravity (agy), Claude Code (claude), dim, and DSH (dsh).
+"""One-command manager (`mk-mem`) to enable, disable, inspect, and test MemKernel-Mac MCP
+across Antigravity (agy), Claude Code (claude), Codex (codex), Cursor (cursor),
+OpenCode (opencode), dim, and DeepSeek Harness (dsh).
 """
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -21,19 +21,26 @@ DEFAULT_VENV_PY = REPO_ROOT.parent / ".venv" / "bin" / "python"
 PYTHON_BIN = str(DEFAULT_VENV_PY if DEFAULT_VENV_PY.is_file() else Path(sys.executable).resolve())
 DEFAULT_SNAPSHOT = Path.home() / ".cache" / "memkernel" / "mcp_memory.npz"
 
-SKILL_LINKS = (
-    Path.home() / ".agents" / "skills" / "memkernel",
-    Path.home() / ".claude" / "skills" / "memkernel",
-    Path.home() / ".gemini" / "config" / "skills" / "memkernel",
-    Path.home() / ".dsh" / "skills" / "memkernel",
-)
-
-AGY_MCP = Path.home() / ".gemini" / "config" / "mcp_config.json"
-CLAUDE_JSON = Path.home() / ".claude.json"
-DSH_PATCH = Path.home() / ".dsh" / "cordis.patch.yml"
+HOME = Path.home()
+AGY_MCP = HOME / ".gemini" / "config" / "mcp_config.json"
+CLAUDE_JSON = HOME / ".claude.json"
+CODEX_TOML = HOME / ".codex" / "config.toml"
+CURSOR_MCP = HOME / ".cursor" / "mcp.json"
+OPENCODE_JSON = HOME / ".config" / "opencode" / "opencode.json"
+DSH_PATCH = HOME / ".dsh" / "cordis.patch.yml"
 DSH_BEGIN = "# >>> memkernel-mcp >>>"
 DSH_END = "# <<< memkernel-mcp <<<"
-ALL_TARGETS = ("agy", "claude", "dim", "dsh")
+
+SKILL_LINKS = (
+    HOME / ".agents" / "skills" / "memkernel",
+    HOME / ".claude" / "skills" / "memkernel",
+    HOME / ".codex" / "skills" / "memkernel",
+    HOME / ".cursor" / "skills" / "memkernel",
+    HOME / ".config" / "opencode" / "skills" / "memkernel",
+    HOME / ".gemini" / "config" / "skills" / "memkernel",
+    HOME / ".dsh" / "skills" / "memkernel",
+)
+ALL_TARGETS = ("agy", "claude", "codex", "cursor", "opencode", "dim", "dsh")
 
 
 def _backup_once(path: Path) -> None:
@@ -45,34 +52,49 @@ def _backup_once(path: Path) -> None:
 
 
 def _server_args(snapshot: str | None = None) -> list[str]:
-    args = [str(SERVER_SCRIPT)]
-    if snapshot:
-        args += ["--snapshot", snapshot]
-    return args
+    return [str(SERVER_SCRIPT), *(["--snapshot", snapshot] if snapshot else [])]
 
 
-def _set_agy(enable: bool) -> str:
-    AGY_MCP.parent.mkdir(parents=True, exist_ok=True)
-    _backup_once(AGY_MCP)
-    data = json.loads(AGY_MCP.read_text(encoding="utf-8")) if AGY_MCP.is_file() else {}
+def _set_json_mcp_servers(path: Path, enable: bool, *, require_parent: bool = False) -> str:
+    if require_parent and not path.parent.is_dir():
+        return f"skipped ({path.parent} not found)"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _backup_once(path)
+    data = json.loads(path.read_text(encoding="utf-8")) if (path.is_file() and path.stat().st_size > 0) else {}
     servers = data.setdefault("mcpServers", {})
     if enable:
         servers["memkernel"] = {"command": PYTHON_BIN, "args": _server_args()}
     else:
         servers.pop("memkernel", None)
-    tmp = AGY_MCP.with_suffix(".tmp.json")
+    tmp = path.with_suffix(".tmp.json")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(AGY_MCP)
+    tmp.replace(path)
     return "enabled" if enable else "disabled"
 
 
-def _status_agy() -> bool:
-    if not AGY_MCP.is_file():
+def _status_json_mcp_servers(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size == 0:
         return False
     try:
-        return "memkernel" in (json.loads(AGY_MCP.read_text(encoding="utf-8")).get("mcpServers") or {})
+        return "memkernel" in (json.loads(path.read_text(encoding="utf-8")).get("mcpServers") or {})
     except Exception:
         return False
+
+
+def _set_agy(enable: bool) -> str:
+    return _set_json_mcp_servers(AGY_MCP, enable)
+
+
+def _status_agy() -> bool:
+    return _status_json_mcp_servers(AGY_MCP)
+
+
+def _set_cursor(enable: bool) -> str:
+    return _set_json_mcp_servers(CURSOR_MCP, enable, require_parent=True)
+
+
+def _status_cursor() -> bool:
+    return _status_json_mcp_servers(CURSOR_MCP)
 
 
 def _set_claude(enable: bool) -> str:
@@ -91,10 +113,53 @@ def _set_claude(enable: bool) -> str:
 
 
 def _status_claude() -> bool:
-    if not CLAUDE_JSON.is_file():
+    return _status_json_mcp_servers(CLAUDE_JSON)
+
+
+def _set_codex(enable: bool) -> str:
+    if not shutil.which("codex"):
+        return "skipped (codex not found)"
+    _backup_once(CODEX_TOML)
+    subprocess.run(["codex", "mcp", "remove", "memkernel"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if enable:
+        r = subprocess.run(
+            ["codex", "mcp", "add", "memkernel", "--", PYTHON_BIN, *_server_args()],
+            capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or r.stdout.strip())
+    return "enabled" if enable else "disabled"
+
+
+def _status_codex() -> bool:
+    if not shutil.which("codex"):
+        return False
+    r = subprocess.run(["codex", "mcp", "get", "memkernel"], capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def _set_opencode(enable: bool) -> str:
+    if not OPENCODE_JSON.parent.is_dir():
+        return "skipped (~/.config/opencode not found)"
+    _backup_once(OPENCODE_JSON)
+    data = json.loads(OPENCODE_JSON.read_text(encoding="utf-8")) if (OPENCODE_JSON.is_file() and OPENCODE_JSON.stat().st_size > 0) else {}
+    mcp = data.setdefault("mcp", {})
+    if enable:
+        mcp["memkernel"] = {"type": "local", "command": [PYTHON_BIN, *_server_args()], "enabled": True}
+    else:
+        mcp.pop("memkernel", None)
+    tmp = OPENCODE_JSON.with_suffix(".tmp.json")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(OPENCODE_JSON)
+    return "enabled" if enable else "disabled"
+
+
+def _status_opencode() -> bool:
+    if not OPENCODE_JSON.is_file() or OPENCODE_JSON.stat().st_size == 0:
         return False
     try:
-        return "memkernel" in (json.loads(CLAUDE_JSON.read_text(encoding="utf-8")).get("mcpServers") or {})
+        entry = (json.loads(OPENCODE_JSON.read_text(encoding="utf-8")).get("mcp") or {}).get("memkernel")
+        return isinstance(entry, dict) and entry.get("enabled", True) is not False
     except Exception:
         return False
 
@@ -135,10 +200,9 @@ def _dsh_block() -> str:
 
 
 def _strip_dsh_block(text: str) -> str:
-    lines = text.splitlines(keepends=True)
     out: list[str] = []
     skip = False
-    for line in lines:
+    for line in text.splitlines(keepends=True):
         if line.strip() == DSH_BEGIN:
             skip = True
             continue
@@ -166,8 +230,14 @@ def _status_dsh() -> bool:
     return DSH_PATCH.is_file() and (DSH_BEGIN in DSH_PATCH.read_text(encoding="utf-8"))
 
 
-SETTERS = {"agy": _set_agy, "claude": _set_claude, "dim": _set_dim, "dsh": _set_dsh}
-CHECKERS = {"agy": _status_agy, "claude": _status_claude, "dim": _status_dim, "dsh": _status_dsh}
+SETTERS = {
+    "agy": _set_agy, "claude": _set_claude, "codex": _set_codex,
+    "cursor": _set_cursor, "opencode": _set_opencode, "dim": _set_dim, "dsh": _set_dsh,
+}
+CHECKERS = {
+    "agy": _status_agy, "claude": _status_claude, "codex": _status_codex,
+    "cursor": _status_cursor, "opencode": _status_opencode, "dim": _status_dim, "dsh": _status_dsh,
+}
 
 
 def _sync_skills(enable: bool) -> None:
@@ -227,14 +297,14 @@ def cmd_status() -> int:
     print(f"Default snapshot     : {snap_info}")
     print("Targets:")
     for t in ALL_TARGETS:
-        print(f"  {t:8s}: {'ON' if CHECKERS[t]() else 'OFF'}")
+        print(f"  {t:10s}: {'ON' if CHECKERS[t]() else 'OFF'}")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="mk-mem", description="Enable/disable/status/test MemKernel MCP across agy, claude, dim, dsh")
+    ap = argparse.ArgumentParser(prog="mk-mem", description="Enable/disable/status/test MemKernel-Mac MCP across mainstream coding agents")
     ap.add_argument("action", choices=["on", "off", "status", "test"])
-    ap.add_argument("targets", nargs="*", help="Subset of: agy claude dim dsh (default: all)")
+    ap.add_argument("targets", nargs="*", help=f"Subset of: {' '.join(ALL_TARGETS)} (default: all)")
     args = ap.parse_args(argv)
     if args.action == "status":
         return cmd_status()
@@ -246,10 +316,10 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(f"unknown target {t!r}, choose from {', '.join(ALL_TARGETS)}")
     enable = args.action == "on"
     for t in targets:
-        print(f"  {t:8s}: {SETTERS[t](enable)}")
+        print(f"  {t:10s}: {SETTERS[t](enable)}")
     if set(targets) == set(ALL_TARGETS):
         _sync_skills(enable)
-        print(f"  {'skill':8s}: {'linked (/memkernel)' if enable else 'unlinked'}")
+        print(f"  {'skill':10s}: {'linked (/memkernel)' if enable else 'unlinked'}")
     return 0
 
 
