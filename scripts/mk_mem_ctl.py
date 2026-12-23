@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""One-command manager (`mk-mem`) to enable, disable, inspect, and test MemKernel MCP
+across Antigravity (agy), Claude Code (claude), dim, and DSH (dsh).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SERVER_SCRIPT = REPO_ROOT / "scripts" / "mcp_server.py"
+SKILL_SRC = REPO_ROOT / "skills" / "memkernel"
+DEFAULT_VENV_PY = REPO_ROOT.parent / ".venv" / "bin" / "python"
+PYTHON_BIN = str(DEFAULT_VENV_PY if DEFAULT_VENV_PY.is_file() else Path(sys.executable).resolve())
+DEFAULT_SNAPSHOT = Path.home() / ".cache" / "memkernel" / "mcp_memory.npz"
+
+SKILL_LINKS = (
+    Path.home() / ".agents" / "skills" / "memkernel",
+    Path.home() / ".claude" / "skills" / "memkernel",
+    Path.home() / ".gemini" / "config" / "skills" / "memkernel",
+    Path.home() / ".dsh" / "skills" / "memkernel",
+)
+
+AGY_MCP = Path.home() / ".gemini" / "config" / "mcp_config.json"
+CLAUDE_JSON = Path.home() / ".claude.json"
+DSH_PATCH = Path.home() / ".dsh" / "cordis.patch.yml"
+DSH_BEGIN = "# >>> memkernel-mcp >>>"
+DSH_END = "# <<< memkernel-mcp <<<"
+ALL_TARGETS = ("agy", "claude", "dim", "dsh")
+
+
+def _backup_once(path: Path) -> None:
+    if not path.is_file():
+        return
+    bak = path.with_name(path.name + ".bak-memkernel")
+    if not bak.exists():
+        shutil.copy2(path, bak)
+
+
+def _server_args(snapshot: str | None = None) -> list[str]:
+    args = [str(SERVER_SCRIPT)]
+    if snapshot:
+        args += ["--snapshot", snapshot]
+    return args
+
+
+def _set_agy(enable: bool) -> str:
+    AGY_MCP.parent.mkdir(parents=True, exist_ok=True)
+    _backup_once(AGY_MCP)
+    data = json.loads(AGY_MCP.read_text(encoding="utf-8")) if AGY_MCP.is_file() else {}
+    servers = data.setdefault("mcpServers", {})
+    if enable:
+        servers["memkernel"] = {"command": PYTHON_BIN, "args": _server_args()}
+    else:
+        servers.pop("memkernel", None)
+    tmp = AGY_MCP.with_suffix(".tmp.json")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(AGY_MCP)
+    return "enabled" if enable else "disabled"
+
+
+def _status_agy() -> bool:
+    if not AGY_MCP.is_file():
+        return False
+    try:
+        return "memkernel" in (json.loads(AGY_MCP.read_text(encoding="utf-8")).get("mcpServers") or {})
+    except Exception:
+        return False
+
+
+def _set_claude(enable: bool) -> str:
+    if not shutil.which("claude"):
+        return "skipped (claude not found)"
+    _backup_once(CLAUDE_JSON)
+    subprocess.run(["claude", "mcp", "remove", "--scope", "user", "memkernel"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if enable:
+        r = subprocess.run(
+            ["claude", "mcp", "add", "--scope", "user", "memkernel", "--", PYTHON_BIN, *_server_args()],
+            capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or r.stdout.strip())
+    return "enabled" if enable else "disabled"
+
+
+def _status_claude() -> bool:
+    if not CLAUDE_JSON.is_file():
+        return False
+    try:
+        return "memkernel" in (json.loads(CLAUDE_JSON.read_text(encoding="utf-8")).get("mcpServers") or {})
+    except Exception:
+        return False
+
+
+def _set_dim(enable: bool) -> str:
+    if not shutil.which("dim"):
+        return "skipped (dim not found)"
+    subprocess.run(["dim", "mcp", "remove", "memkernel"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if enable:
+        spec = json.dumps({"command": PYTHON_BIN, "args": _server_args()}, ensure_ascii=False)
+        r = subprocess.run(["dim", "mcp", "add-json", "memkernel", spec], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or r.stdout.strip())
+    return "enabled" if enable else "disabled"
+
+
+def _status_dim() -> bool:
+    if not shutil.which("dim"):
+        return False
+    r = subprocess.run(["dim", "mcp", "list"], capture_output=True, text=True)
+    return "memkernel" in r.stdout
+
+
+def _dsh_block() -> str:
+    return (
+        f"{DSH_BEGIN}\n"
+        "- insert:\n"
+        "    - id: memkernel-mcp\n"
+        '      name: "@deepseek-ai/dsh-mcp-client"\n'
+        "      config:\n"
+        '        serverName: "memkernel"\n'
+        '        transport: "stdio"\n'
+        f'        command: "{PYTHON_BIN}"\n'
+        "        args:\n"
+        f'          - "{SERVER_SCRIPT}"\n'
+        f"{DSH_END}\n"
+    )
+
+
+def _strip_dsh_block(text: str) -> str:
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    skip = False
+    for line in lines:
+        if line.strip() == DSH_BEGIN:
+            skip = True
+            continue
+        if skip:
+            if line.strip() == DSH_END:
+                skip = False
+            continue
+        out.append(line)
+    return "".join(out).rstrip() + ("\n" if out else "")
+
+
+def _set_dsh(enable: bool) -> str:
+    if not DSH_PATCH.parent.is_dir():
+        return "skipped (~/.dsh not found)"
+    _backup_once(DSH_PATCH)
+    base = _strip_dsh_block(DSH_PATCH.read_text(encoding="utf-8")) if DSH_PATCH.is_file() else ""
+    new_text = (base + ("\n" if base and not base.endswith("\n\n") else "") + _dsh_block()) if enable else base
+    tmp = DSH_PATCH.with_suffix(".tmp.yml")
+    tmp.write_text(new_text, encoding="utf-8")
+    tmp.replace(DSH_PATCH)
+    return "enabled" if enable else "disabled"
+
+
+def _status_dsh() -> bool:
+    return DSH_PATCH.is_file() and (DSH_BEGIN in DSH_PATCH.read_text(encoding="utf-8"))
+
+
+SETTERS = {"agy": _set_agy, "claude": _set_claude, "dim": _set_dim, "dsh": _set_dsh}
+CHECKERS = {"agy": _status_agy, "claude": _status_claude, "dim": _status_dim, "dsh": _status_dsh}
+
+
+def _sync_skills(enable: bool) -> None:
+    if not SKILL_SRC.is_dir():
+        return
+    for dst in SKILL_LINKS:
+        if not dst.parent.is_dir():
+            continue
+        if enable:
+            if dst.is_symlink() or dst.is_file():
+                dst.unlink()
+            if not dst.exists():
+                dst.symlink_to(SKILL_SRC)
+        elif dst.is_symlink() and dst.resolve() == SKILL_SRC.resolve():
+            dst.unlink()
+
+
+def cmd_test() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        snap = str(Path(td) / "smoke.npz")
+        p = subprocess.Popen(
+            [PYTHON_BIN, str(SERVER_SCRIPT), "--snapshot", snap],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        assert p.stdin and p.stdout
+
+        def rpc(req: dict) -> dict | None:
+            p.stdin.write(json.dumps(req) + "\n")
+            p.stdin.flush()
+            return json.loads(p.stdout.readline()) if "id" in req else None
+
+        t0 = time.perf_counter()
+        rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})
+        init_ms = (time.perf_counter() - t0) * 1000.0
+        rpc({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        tools = [t["name"] for t in rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]]
+        rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "mem_write", "arguments": {"fact": "MemKernel MCP healthcheck port is 54321.", "entities": ["MemKernel", "healthcheck"], "src": "U", "tier": "core"},
+        }})
+        r1 = json.loads(rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+            "name": "mem_recall", "arguments": {"query": "What is MemKernel MCP healthcheck port?"},
+        }})["result"]["content"][0]["text"])
+        r2 = json.loads(rpc({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
+            "name": "mem_recall", "arguments": {"query": "What is MemKernel MCP healthcheck port?"},
+        }})["result"]["content"][0]["text"])
+        p.stdin.close()
+        p.wait(timeout=5)
+        assert "54321" in r1["hits"][0]["text"], r1
+        print(f"OK | init={init_ms:.1f}ms | tools={len(tools)} | cold={r1['latency_ms']}ms | hot={r2['latency_ms']}ms | hit={r1['hits'][0]['text']!r}")
+        return 0
+
+
+def cmd_status() -> int:
+    print(f"MemKernel MCP server : {SERVER_SCRIPT}")
+    print(f"Python runtime       : {PYTHON_BIN}")
+    snap_info = f"{DEFAULT_SNAPSHOT} ({DEFAULT_SNAPSHOT.stat().st_size} B)" if DEFAULT_SNAPSHOT.is_file() else f"{DEFAULT_SNAPSHOT} (not created yet)"
+    print(f"Default snapshot     : {snap_info}")
+    print("Targets:")
+    for t in ALL_TARGETS:
+        print(f"  {t:8s}: {'ON' if CHECKERS[t]() else 'OFF'}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="mk-mem", description="Enable/disable/status/test MemKernel MCP across agy, claude, dim, dsh")
+    ap.add_argument("action", choices=["on", "off", "status", "test"])
+    ap.add_argument("targets", nargs="*", help="Subset of: agy claude dim dsh (default: all)")
+    args = ap.parse_args(argv)
+    if args.action == "status":
+        return cmd_status()
+    if args.action == "test":
+        return cmd_test()
+    targets = tuple(args.targets) if args.targets else ALL_TARGETS
+    for t in targets:
+        if t not in SETTERS:
+            ap.error(f"unknown target {t!r}, choose from {', '.join(ALL_TARGETS)}")
+    enable = args.action == "on"
+    for t in targets:
+        print(f"  {t:8s}: {SETTERS[t](enable)}")
+    if set(targets) == set(ALL_TARGETS):
+        _sync_skills(enable)
+        print(f"  {'skill':8s}: {'linked (/memkernel)' if enable else 'unlinked'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
