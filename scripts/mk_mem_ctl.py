@@ -290,6 +290,62 @@ def cmd_test() -> int:
         return 0
 
 
+def _sysctl_str(name: str) -> str:
+    try:
+        return subprocess.check_output(["sysctl", "-n", name], text=True, stderr=subprocess.DEVNULL).strip()
+    except Exception:
+        return ""
+
+
+def cmd_check() -> int:
+    """Pre-flight Apple Silicon hardware, Metal working-set, and GGUF memory fit planner."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from memkernel import _native as N
+
+    chip = _sysctl_str("machdep.cpu.brand_string") or "unknown"
+    mem_raw = _sysctl_str("hw.memsize")
+    ram_gib = (int(mem_raw) / (1024 ** 3)) if mem_raw.isdigit() else 0.0
+    p_cores = _sysctl_str("hw.perflevel0.physicalcpu") or "?"
+    e_cores = _sysctl_str("hw.perflevel1.physicalcpu") or "?"
+    gpu = N.query_gpu_mem_info()
+
+    model_dir = Path.home() / ".cache" / "memkernel" / "models"
+    pairs = {
+        "q8_0": ("qwen3-embedding-0.6b-q8_0.gguf", "qwen3-reranker-0.6b-q8_0.gguf", 320.0),
+        "q4_k_m": ("qwen3-embedding-0.6b-q4_k_m.gguf", "qwen3-reranker-0.6b-q4_k_m.gguf", 280.0),
+    }
+
+    print(f"Hardware             : {chip} ({p_cores}P + {e_cores}E cores, {ram_gib:.1f} GiB unified RAM)")
+    if gpu.available:
+        print(f"Metal GPU            : {gpu.device_name} ({gpu.total_mb:.1f} MiB max working set, {gpu.free_mb:.1f} MiB free)")
+    else:
+        print("Metal GPU            : unavailable (CPU fallback)")
+    print(f"Model directory      : {model_dir}")
+
+    available_tiers: dict[str, tuple[float, float]] = {}
+    for tier, (ef, rf, scratch_mb) in pairs.items():
+        ep, rp = model_dir / ef, model_dir / rf
+        if ep.is_file() and rp.is_file():
+            w_mb = (ep.stat().st_size + rp.stat().st_size) / (1024 ** 2)
+            est_mb = w_mb + scratch_mb
+            headroom = (gpu.total_mb - est_mb) if gpu.available else (ram_gib * 1024.0 - est_mb)
+            status = "FIT" if headroom > 512.0 else "TIGHT"
+            available_tiers[tier] = (w_mb, est_mb)
+            print(f"  {tier:8s}           : installed ({w_mb:.0f} MiB weights, ~{est_mb:.0f} MiB est RSS -> {status}, {headroom:.0f} MiB headroom)")
+        else:
+            print(f"  {tier:8s}           : not installed")
+
+    if ram_gib >= 12.0 and "q8_0" in available_tiers:
+        rec = "q8_0 (fastest prefill on Apple9/M4 Metal, ~34% faster than q4_k_m at full accuracy)"
+    elif "q4_k_m" in available_tiers:
+        rec = "q4_k_m (compact footprint for <=8 GiB Macs)"
+    else:
+        rec = "q8_0 (install qwen3-embedding-0.6b-q8_0.gguf + qwen3-reranker-0.6b-q8_0.gguf)"
+    print(f"Recommended preset   : {rec}")
+    return 0
+
+
 def cmd_status() -> int:
     print(f"MemKernel MCP server : {SERVER_SCRIPT}")
     print(f"Python runtime       : {PYTHON_BIN}")
@@ -302,12 +358,14 @@ def cmd_status() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="mk-mem", description="Enable/disable/status/test MemKernel-Mac MCP across mainstream coding agents")
-    ap.add_argument("action", choices=["on", "off", "status", "test"])
+    ap = argparse.ArgumentParser(prog="mk-mem", description="Enable/disable/status/check/test MemKernel-Mac MCP across mainstream coding agents")
+    ap.add_argument("action", choices=["on", "off", "status", "check", "test"])
     ap.add_argument("targets", nargs="*", help=f"Subset of: {' '.join(ALL_TARGETS)} (default: all)")
     args = ap.parse_args(argv)
     if args.action == "status":
         return cmd_status()
+    if args.action == "check":
+        return cmd_check()
     if args.action == "test":
         return cmd_test()
     targets = tuple(args.targets) if args.targets else ALL_TARGETS

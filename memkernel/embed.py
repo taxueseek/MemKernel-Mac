@@ -223,6 +223,16 @@ class LlamaCppEmbedder:
     def docs_int8(self, texts: Sequence[str], dim: int = C.EMBED_DIM) -> tuple[np.ndarray, np.ndarray]: return quantize_rows_int8(self.embed_docs(texts, dim))
     def embed_names(self, names: Sequence[str], dim: Optional[int] = None) -> np.ndarray:
         x = self.full_docs(list(names)); return trunc_renorm(x, dim) if dim else x
+    def prewarm(self) -> float:
+        self.load()
+        with self.gpu_lock:
+            return float(self._native.prewarm())
+
+    def keep_warm_ping(self) -> float:
+        self.load()
+        with self.gpu_lock:
+            return float(self._native.keep_warm_ping())
+
     def stats(self) -> dict:
         return {"backend": "llama_cpp", "model": str(self._resolved_path or self.model_spec), "n_gpu_layers": self.n_gpu_layers,
                 "n_forward": self.n_forward, "n_hit": self.n_hit, "forward_ms": round(self.forward_ms, 1), "load_ms": self.load_ms}
@@ -285,6 +295,11 @@ class LlamaCppReranker:
             if cache_on and self._dirty >= 500: self.flush()
         else: self.last_ms = 0.0
         return [float(s) for s in scores]
+
+    def prewarm(self, instruction: Optional[str] = None) -> float:
+        self.load()
+        with self.gpu_lock:
+            return float(self._native.prewarm(instruction or self.instruction))
 
     def stats(self) -> dict:
         return {"backend": "llama_cpp", "model": str(self._resolved_path or self.model_spec), "n_gpu_layers": self.n_gpu_layers,

@@ -11,8 +11,9 @@
 1. **Apple Silicon Metal Inference Optimization (`Qwen3-Embedding-0.6B` + `Qwen3-Reranker-0.6B`)**
    - **F16 KV cache on Metal**: avoids per-layer FWHT Hadamard rotation kernels triggered by Q8 KV on Apple GPUs.
    - **Persistent LCP KV prefix caching**: keeps static system+instruct tokens (~57 tok in Reranker, ~18 tok in Embedder) resident in `seq 0` across queries.
-   - **Fused single-pass Metal rerank**: folds short query suffixes into small candidate batches (`<= 4` docs) to eliminate an extra 28-layer Metal pass.
-   - **Single-chunk adaptive cascade rerank + bounded C++ caches**: keeps native Metal reranking inside one 8-doc chunk (`max_items <= 8`) and caches exact embeddings/rerank scores & `mutation_seq_`-validated reads in C++.
+   - **Startup Metal pipeline & prefix prewarm**: warms both the Embedder's 18-token query prefix and the Reranker's 57-token static system+instruct prefix into `seq 0` at GPU init (and asynchronously right after MCP `initialize`), eliminating the cold first-query Metal compile/residency spike (`eval_mac_metal.py` Q1: `115.4 ms -> 66.3–68.5 ms`).
+   - **Roofline-calibrated fused 1-pass Metal rerank + zero-cost prefix retention**: uses the empirically calibrated Apple Silicon crossover `(B - 1) * q_diff <= 24` tokens (avoiding wasted query duplication on long queries) and promotes `seq 1`'s newly computed `[lcp, P)` KV back into `seq 0` (`followup_after_b2`: `94.0 ms -> 59.7 ms`).
+   - **Margin-aware adaptive cascade rerank + bounded C++ caches**: keeps native Metal reranking inside one `<= 8`-doc chunk with a safe top-`2..3` floor plus all competitive/1-hop/exact-sparse/history candidates (`store.read(max_items=6)` p50: `94.3 ms -> 67.8 ms`), and caches exact embeddings/rerank scores & `mutation_seq_`-validated reads in C++.
    - **ARM64 NEON + macOS native libraries**: NEON `dot_norm_i8_f32` / `dot_f32` / L2-norm kernels, `-O3 -mcpu=native`, and direct linking to system `zlib`, `libcurl`, and `Accelerate`.
 
 2. **51% Codebase Reduction (Zero Functional Regressions)**
@@ -84,6 +85,7 @@ chmod +x scripts/mcp_server.py scripts/mk_mem_ctl.py
 ln -sf "$(pwd)/scripts/mk_mem_ctl.py" "$HOME/.local/bin/mk-mem"
 
 mk-mem on          # Register in Claude Code, Codex, Cursor, OpenCode, Antigravity, dim, DSH + link /memkernel skill
+mk-mem check       # Pre-flight Apple Silicon chip, Metal working-set, and GGUF memory fit check
 mk-mem status      # Inspect registration state and default snapshot (~/.cache/memkernel/mcp_memory.npz)
 mk-mem test        # End-to-end stdio JSON-RPC + Metal smoke test
 mk-mem off codex   # Toggle any specific target (agy | claude | codex | cursor | opencode | dim | dsh)

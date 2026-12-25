@@ -1460,16 +1460,19 @@ ReadResult Store::read(const std::string & query, const ReadOptions & opts, cons
     const size_t max_m = opts.max_items ? size_t(std::max(0, *opts.max_items)) : K_sel;
     std::vector<double> rr_raw(K_sel, 0.0);
     if (do_rr && K_sel > 0) {
-        // When using native Metal LlamaReranker with many candidates, score top competitive + 1-hop candidates
-        // within a single 8-doc Metal chunk when max_m <= 8 (preserves Top-1/Top-K accuracy & Stage-1 Gate!).
-        if (provider_.reranker() != nullptr && provider_.rerank_cb == nullptr && K_sel > 4) {
-            const size_t base_k = std::min(K_sel, std::max<size_t>(4, std::min<size_t>(8, max_m + 2)));
+        // Margin-aware adaptive cascade for native Metal LlamaReranker: always score a safe floor
+        // (top 2-3 candidates) plus any competitive, 1-hop bridged, exact-sparse, or history candidate
+        // up to cap_k (<= 8 for standard reads), avoiding wasted GPU tokens on clear distractors.
+        if (provider_.reranker() != nullptr && provider_.rerank_cb == nullptr && K_sel > 3) {
+            const size_t min_k = std::min(K_sel, std::max<size_t>(2, std::min<size_t>(3, max_m)));
             const size_t cap_k = std::min(K_sel, std::max<size_t>(8, max_m));
             std::vector<size_t> eval_idx;
             std::vector<std::string> eval_docs;
             eval_idx.reserve(cap_k); eval_docs.reserve(cap_k);
             for (size_t i = 0; i < K_sel; ++i) {
-                if (eval_idx.size() < cap_k && (i < base_k || cands[i].hop > 0.12 || cands[i].a_rel > 0.40)) {
+                const bool competitive = (i < min_k) || cands[i].a_rel >= 0.05 || cands[i].hop > 0.04 ||
+                                         cands[i].sparse >= 0.25 || (cands[i].is_history && cands[i].a_rel >= 0.01);
+                if (eval_idx.size() < cap_k && competitive) {
                     eval_idx.push_back(i);
                     eval_docs.push_back(rr_docs[i]);
                 } else {

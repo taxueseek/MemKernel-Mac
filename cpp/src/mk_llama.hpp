@@ -67,7 +67,7 @@ struct LlamaBackendConfig {
     std::string model_path;
     int32_t n_gpu_layers = 999, n_ctx = 1024, n_batch = 1024, n_ubatch = 512;
     int32_t n_threads = 0, n_threads_batch = 0, max_len = 512, chunk_size = 8;
-    bool flash_attn = true, mem_cache = true;
+    bool flash_attn = true, mem_cache = true, prewarm = true;
 };
 
 class LlamaTokenizer {
@@ -93,6 +93,8 @@ public:
     int32_t full_dim() const { return full_dim_; }
     double load_ms() const { return load_ms_; }
     void clear_cache();
+    double prewarm();
+    double keep_warm_ping();
     std::vector<float> embed_full(const std::vector<std::string> & texts, bool is_query, GpuPauseGate * gate = nullptr, const std::function<bool()> & abort_check = nullptr);
     std::vector<float> embed_docs(const std::vector<std::string> & texts, int32_t dim = kEmbedDefaultDim, GpuPauseGate * gate = nullptr, const std::function<bool()> & abort_check = nullptr);
     std::vector<float> embed_query(const std::string & text, int32_t dim = kEmbedDefaultDim, GpuPauseGate * gate = nullptr, const std::function<bool()> & abort_check = nullptr);
@@ -130,6 +132,7 @@ public:
     double load_ms() const { return load_ms_; }
     int32_t chunk_size() const { return chunk_size_; }
     void clear_cache();
+    double prewarm(const std::string & instruction = kRerankDefaultInstruction);
     std::vector<float> score(const std::string & query, const std::vector<std::string> & docs, const std::string & instruction = kRerankDefaultInstruction, const PauseCheckFn & pause_check = nullptr, GpuPauseGate * gate = nullptr);
     void set_threads(int32_t n_threads, int32_t n_threads_batch);
     bool set_cpu_affinity(const std::vector<int32_t> & cpus, int32_t n_threads = 0);

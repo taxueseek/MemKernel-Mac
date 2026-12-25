@@ -182,13 +182,15 @@ NB_MODULE(_native, m) {
         RW(mk::LlamaBackendConfig, model_path) RW(mk::LlamaBackendConfig, n_gpu_layers) RW(mk::LlamaBackendConfig, n_ctx)
         RW(mk::LlamaBackendConfig, n_batch) RW(mk::LlamaBackendConfig, n_ubatch) RW(mk::LlamaBackendConfig, n_threads)
         RW(mk::LlamaBackendConfig, n_threads_batch) RW(mk::LlamaBackendConfig, max_len) RW(mk::LlamaBackendConfig, chunk_size)
-        RW(mk::LlamaBackendConfig, flash_attn) RW(mk::LlamaBackendConfig, mem_cache);
+        RW(mk::LlamaBackendConfig, flash_attn) RW(mk::LlamaBackendConfig, mem_cache) RW(mk::LlamaBackendConfig, prewarm);
 
     nb::class_<mk::LlamaEmbedder>(m, "LlamaEmbedder")
         .def(nb::init<const mk::LlamaBackendConfig &>())
         .def_prop_ro("full_dim", &mk::LlamaEmbedder::full_dim)
         .def_prop_ro("load_ms", &mk::LlamaEmbedder::load_ms)
         .def("clear_cache", &mk::LlamaEmbedder::clear_cache)
+        .def("prewarm", [](mk::LlamaEmbedder & s) { nb::gil_scoped_release r; return s.prewarm(); })
+        .def("keep_warm_ping", [](mk::LlamaEmbedder & s) { nb::gil_scoped_release r; return s.keep_warm_ping(); })
         .def("encode_tokens", [](const mk::LlamaEmbedder & s, const std::string & t) { return mk::LlamaTokenizer(s.vocab()).encode(t, false, false); })
         .def("decode_tokens", [](const mk::LlamaEmbedder & s, const std::vector<int32_t> & ids) { return mk::LlamaTokenizer(s.vocab()).decode(ids, true); })
         .def("embed_full", [](mk::LlamaEmbedder & s, const std::vector<std::string> & texts, bool iq) {
@@ -211,6 +213,9 @@ NB_MODULE(_native, m) {
         .def_prop_ro("load_ms", &mk::LlamaReranker::load_ms)
         .def_prop_ro("chunk_size", &mk::LlamaReranker::chunk_size)
         .def("clear_cache", &mk::LlamaReranker::clear_cache)
+        .def("prewarm", [](mk::LlamaReranker & s, const std::string & ins) {
+            nb::gil_scoped_release r; return s.prewarm(ins);
+        }, nb::arg("instruction") = mk::kRerankDefaultInstruction)
         .def("score", [](mk::LlamaReranker & s, const std::string & q, const std::vector<std::string> & docs, const std::string & ins) {
             nb::gil_scoped_release r; return s.score(q, docs, ins);
         }, nb::arg("query"), nb::arg("docs"), nb::arg("instruction") = mk::kRerankDefaultInstruction)
