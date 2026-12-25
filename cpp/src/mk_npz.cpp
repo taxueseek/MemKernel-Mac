@@ -2,10 +2,15 @@
 
 #include <zlib.h>
 
+#include <atomic>
+#include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace mk {
 
@@ -157,9 +162,43 @@ void write_npz(const std::string & path, const std::map<std::string, NpyArray> &
     wr_u16(zip, static_cast<uint16_t>(entries.size())); wr_u16(zip, static_cast<uint16_t>(entries.size()));
     wr_u32(zip, cd_sz); wr_u32(zip, cd_off); wr_u16(zip, 0);
 
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-    if (!ofs || !ofs.write(reinterpret_cast<const char *>(zip.data()), static_cast<std::streamsize>(zip.size())))
-        throw std::runtime_error("failed writing npz file: " + path);
+    static std::atomic<uint64_t> tmp_seq{0};
+    const std::string tmp_path = path + ".tmp." + std::to_string(static_cast<long>(::getpid()))
+                               + "." + std::to_string(tmp_seq.fetch_add(1, std::memory_order_relaxed));
+    int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) {
+        throw std::runtime_error("failed creating temp npz file: " + tmp_path + " (" + std::strerror(errno) + ")");
+    }
+    const uint8_t * ptr = zip.data();
+    size_t rem = zip.size();
+    while (rem > 0) {
+        ssize_t n = ::write(fd, ptr, rem);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            int err = errno;
+            ::close(fd);
+            ::unlink(tmp_path.c_str());
+            throw std::runtime_error("failed writing npz file: " + path + " (" + std::strerror(err) + ")");
+        }
+        ptr += static_cast<size_t>(n);
+        rem -= static_cast<size_t>(n);
+    }
+    if (::fsync(fd) != 0) {
+        int err = errno;
+        ::close(fd);
+        ::unlink(tmp_path.c_str());
+        throw std::runtime_error("failed syncing npz file: " + path + " (" + std::strerror(err) + ")");
+    }
+    if (::close(fd) != 0) {
+        int err = errno;
+        ::unlink(tmp_path.c_str());
+        throw std::runtime_error("failed closing npz file: " + path + " (" + std::strerror(err) + ")");
+    }
+    if (::rename(tmp_path.c_str(), path.c_str()) != 0) {
+        int err = errno;
+        ::unlink(tmp_path.c_str());
+        throw std::runtime_error("failed atomically replacing npz file: " + path + " (" + std::strerror(err) + ")");
+    }
 }
 
 std::map<std::string, NpyArray> read_npz(const std::string & path) {

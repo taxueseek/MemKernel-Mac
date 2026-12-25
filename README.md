@@ -21,9 +21,11 @@
    - Total tracked LOC: `35,054 -> 17,187` (**-51.0%**); core C++/C11/Python (incl. `miniz`): `26,068 -> 8,327` (**-68.1%**).
    - 100% C11 ABI (`include/memkernel.h`), Python API, CLI, WebUI, and all 76 `pytest` tests preserved intact.
 
-3. **Model-Agnostic Local MCP Memory Bus (Not Tied to DeepSeek)**
-   - Upstream `MemKernelStore` is inherently model-agnostic (local `Qwen3-0.6B` retrieval + OpenAI-compatible `LLMClient`), though its defaults focus on DeepSeek and standalone SDK usage.
-   - `MemKernel-Mac` adds [`scripts/mcp_server.py`](scripts/mcp_server.py) (zero extra pip dependencies, JSON-RPC 2.0 over stdio), [`scripts/mk_mem_ctl.py`](scripts/mk_mem_ctl.py) (`mk-mem`), and [`skills/memkernel/SKILL.md`](skills/memkernel/SKILL.md) (`/memkernel`) so **any MCP-capable Agent** (Claude, GPT/Codex, Gemini, Kimi, Qwen, DeepSeek, or local models) shares one offline `.npz` fixed-byte memory store with **zero external LLM API cost**.
+3. **Shared Unix-Socket Daemon, Native C11 Shim & macOS Native Experience**
+   - **Single shared Metal daemon (`scripts/mcp_daemon.py`) + native 35 KB C11 shim (`build/mac/memkernel-mcp`)**: all connected Agents share **one** Metal retrieval stack over `~/.cache/memkernel/daemon.sock` (`0600`), cutting per-agent MCP footprint from `~1.4 GB` Python+Metal down to **`< 2 MB` RSS / `< 3 ms` startup** and eliminating multi-agent lost updates.
+   - **Idle Metal weight unloading & `launchd` Socket Activation**: automatically unloads GGUF weights after 600s of inactivity (`--idle-unload`, reclaiming ~1.4 GB unified RAM) and transparently warm-reloads (`~189 ms`) on the next query; supports macOS `LaunchAgent` on-demand socket activation (`mk-mem daemon install`).
+   - **Atomic `.npz` persistence + dual-layer `global + project` scopes + CJK bi-gram BM25**: `mk_npz.cpp` writes via `tmp + fsync + rename`; `mk_store.cpp` splits CJK runs into bi-grams for Chinese/mixed lexical BM25 without touching ASCII English hashing; `auto` routing keeps `core` rules global while isolating repo facts per workspace.
+   - **Human-readable Markdown mirrors & SwiftBar menu bar**: every write atomically updates a read-only mirror in `~/.cache/memkernel/readable/*.md` for instant inspection (`mk-mem inspect` / `mk-mem forget <id>`), paired with a zero-wake SwiftBar plugin (`integrations/macos/memkernel.10s.py`).
 
 ---
 
@@ -81,24 +83,33 @@ Place `qwen3-embedding-0.6b-q8_0.gguf` and `qwen3-reranker-0.6b-q8_0.gguf` in `~
 ### 2. Enable Local MCP Memory Bus Across Mainstream Agents (One Command)
 
 ```bash
-chmod +x scripts/mcp_server.py scripts/mk_mem_ctl.py
+chmod +x scripts/mcp_server.py scripts/mcp_daemon.py scripts/mk_mem_ctl.py
 ln -sf "$(pwd)/scripts/mk_mem_ctl.py" "$HOME/.local/bin/mk-mem"
 
-mk-mem on          # Register in Claude Code, Codex, Cursor, OpenCode, Antigravity, dim, DSH + link /memkernel skill
-mk-mem check       # Pre-flight Apple Silicon chip, Metal working-set, and GGUF memory fit check
-mk-mem status      # Inspect registration state and default snapshot (~/.cache/memkernel/mcp_memory.npz)
-mk-mem test        # End-to-end stdio JSON-RPC + Metal smoke test
-mk-mem off codex   # Toggle any specific target (agy | claude | codex | cursor | opencode | dim | dsh)
+mk-mem on                 # Register native C11 memkernel-mcp shim across all agents + link /memkernel skill
+mk-mem daemon install     # Optional: macOS launchd Socket Activation (0 RAM at boot, 600s idle Metal unload)
+mk-mem daemon status      # Zero-wake daemon & scope status inspection
+mk-mem daemon unload      # Manually release Metal weights (~1.4 GB) back to macOS immediately
+mk-mem inspect            # Inspect active items in current project or global scope
+mk-mem forget <id>        # Delete a specific item_id and refresh readable Markdown mirror
+mk-mem export             # Refresh ~/.cache/memkernel/readable/*.md human-auditable mirrors
+mk-mem check              # Pre-flight Apple Silicon chip, Metal working-set, and GGUF memory fit check
+mk-mem status             # Inspect registration state and daemon/store layout
+mk-mem test               # End-to-end native C11 shim + shared daemon + Metal smoke test
+mk-mem off codex          # Toggle any specific target (agy | claude | codex | cursor | opencode | dim | dsh)
 ```
 
 All agent config edits automatically create a `.bak-memkernel` backup before writing.
 
-In any supported Agent chat window, type **`/memkernel`** (or ask to recall/remember/supersede facts) to use the 6 MCP tools:
-- `mem_recall` — local Metal semantic + entity graph + 0-decode rerank recall
-- `mem_write` — atomic fact write with `U > T > A` trust ring & tiering
+In any supported Agent chat window, type **`/memkernel`** (or ask to recall/remember/supersede facts) to use the 7 MCP tools:
+- `mem_recall` — local Metal semantic + CJK bi-gram BM25 + entity graph + 0-decode rerank recall (auto-merges `global` core rules into project scopes)
+- `mem_write` — atomic fact write with `U > T > A` trust ring, tiering, and `auto`/`project`/`global` scope routing
 - `mem_supersede` — replace outdated facts while archiving history (`T`/`A` blocked from overriding `U`)
 - `mem_ingest_tool` — quarantine untrusted tool/CI/subagent logs under `src=T`
-- `mem_status` / `mem_sleep` — inspect 5-zone byte pressure and run low-water eviction
+- `mem_forget` — delete a specific `item_id` for human audit/correction
+- `mem_status` / `mem_sleep` — inspect 5-zone byte pressure + daemon RSS and run low-water eviction
+
+For optional macOS menu bar visibility with zero daemon wake-ups, symlink `integrations/macos/memkernel.10s.py` into your SwiftBar plugins folder.
 
 ### 3. Direct Python & C11 Usage
 

@@ -1,11 +1,11 @@
 ---
 name: memkernel
-description: 启用并使用本地 Apple Silicon Metal 长期语义记忆内核 MemKernel（MCP 工具：mem_recall、mem_write、mem_supersede、mem_ingest_tool、mem_status、mem_sleep）。当用户说「开启 MemKernel」「用 MemKernel」「记住」「查一下记忆」「更新记忆」「记忆状态」「/memkernel」或需要跨会话长期记忆、U>T>A 防注入隔离与历史覆盖更新时触发。
+description: 启用并使用本地 Apple Silicon Metal 长期语义记忆内核 MemKernel（MCP 工具：mem_recall、mem_write、mem_supersede、mem_ingest_tool、mem_forget、mem_status、mem_sleep）。当用户说「开启 MemKernel」「用 MemKernel」「记住」「查一下记忆」「更新记忆」「记忆状态」「/memkernel」或需要跨会话长期记忆、U>T>A 防注入隔离与历史覆盖更新时触发。
 ---
 
 # MemKernel 长期语义记忆协议
 
-你已挂载本地定长语义记忆内核 `memkernel`（基于 Apple Silicon Metal 本地 Qwen3-0.6B 双模型，完全离线、模型无关）。在本次任务或对话中请严格执行以下 5 条规则：
+你已挂载本地定长语义记忆内核 `memkernel`（基于 Apple Silicon Metal 本地 Qwen3-0.6B 双模型，共享单实例 Unix Socket 守护进程，支持 `global + project` 双层命名空间与空闲自动卸载，完全离线、模型无关）。在本次任务或对话中请严格执行以下 5 条规则：
 
 1. **先查后答，空召回不编造**
    - 涉及历史决策、项目配置、个人偏好、既有约束或跨会话接续时，回答前先调用 `mem_recall(query)`。

@@ -88,6 +88,19 @@ set_target_properties(test_capi PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
 )
 
+get_filename_component(_MK_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+set(_MK_DEFAULT_PY "${_MK_REPO_ROOT}/../.venv/bin/python")
+set(_MK_DEFAULT_DAEMON "${_MK_REPO_ROOT}/scripts/mcp_daemon.py")
+add_executable(memkernel-mcp src/mk_mcp_shim.c)
+target_compile_definitions(memkernel-mcp PRIVATE
+    MK_DEFAULT_DAEMON_PYTHON="${_MK_DEFAULT_PY}"
+    MK_DEFAULT_DAEMON_SCRIPT="${_MK_DEFAULT_DAEMON}"
+)
+target_compile_options(memkernel-mcp PRIVATE -O3 -Wall -Wextra -Werror -Wpedantic)
+set_target_properties(memkernel-mcp PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+)
+
 if(MK_BUILD_PYTHON)
     find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
     execute_process(

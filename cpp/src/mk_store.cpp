@@ -88,6 +88,37 @@ inline float dot_f32(const float * a, const float * b, size_t n) {
     return s;
 }
 
+inline bool is_cjk_ideograph(uint32_t cp) {
+    return (cp >= 0x3400u && cp <= 0x4DBFu)
+        || (cp >= 0x4E00u && cp <= 0x9FFFu)
+        || (cp >= 0xF900u && cp <= 0xFAFFu)
+        || (cp >= 0x20000u && cp <= 0x2A6DFu);
+}
+
+inline size_t decode_utf8_cp(const std::string & s, size_t pos, uint32_t & cp) {
+    unsigned char b0 = static_cast<unsigned char>(s[pos]);
+    if (b0 < 0x80u) { cp = b0; return 1; }
+    if ((b0 & 0xE0u) == 0xC0u && pos + 1 < s.size()) {
+        cp = ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(s[pos + 1]) & 0x3Fu);
+        return 2;
+    }
+    if ((b0 & 0xF0u) == 0xE0u && pos + 2 < s.size()) {
+        cp = ((b0 & 0x0Fu) << 12)
+           | ((static_cast<unsigned char>(s[pos + 1]) & 0x3Fu) << 6)
+           | (static_cast<unsigned char>(s[pos + 2]) & 0x3Fu);
+        return 3;
+    }
+    if ((b0 & 0xF8u) == 0xF0u && pos + 3 < s.size()) {
+        cp = ((b0 & 0x07u) << 18)
+           | ((static_cast<unsigned char>(s[pos + 1]) & 0x3Fu) << 12)
+           | ((static_cast<unsigned char>(s[pos + 2]) & 0x3Fu) << 6)
+           | (static_cast<unsigned char>(s[pos + 3]) & 0x3Fu);
+        return 4;
+    }
+    cp = b0;
+    return 1;
+}
+
 std::vector<std::string> split_lex_words(const std::string & norm_str) {
     static const std::unordered_set<std::string> kStop = {
         "the","a","an","in","on","at","to","for","of","and","or","is","was","are","were",
@@ -101,10 +132,62 @@ std::vector<std::string> split_lex_words(const std::string & norm_str) {
     for (size_t i = 0, n = norm_str.size(); i < n;) {
         while (i < n && norm_str[i] == ' ') ++i;
         size_t j = i;
-        while (j < n && norm_str[j] != ' ') ++j;
-        if (j > i && !(j - i < 2 && uint8_t(norm_str[i]) < 0x80u)) {
-            std::string tok = norm_str.substr(i, j - i);
-            if (!kStop.count(tok)) out.push_back(std::move(tok));
+        bool has_non_ascii = false;
+        while (j < n && norm_str[j] != ' ') {
+            if (static_cast<unsigned char>(norm_str[j]) >= 0x80u) has_non_ascii = true;
+            ++j;
+        }
+        if (j > i) {
+            if (!has_non_ascii) {
+                if (j - i >= 2) {
+                    std::string tok = norm_str.substr(i, j - i);
+                    if (!kStop.count(tok)) out.push_back(std::move(tok));
+                }
+            } else {
+                // Split mixed UTF-8 spans into ASCII runs, CJK bi-grams, and other non-ASCII runs.
+                size_t p = i;
+                while (p < j) {
+                    uint32_t cp = 0;
+                    size_t step = decode_utf8_cp(norm_str, p, cp);
+                    if (cp < 0x80u) {
+                        size_t s0 = p;
+                        p += step;
+                        while (p < j && static_cast<unsigned char>(norm_str[p]) < 0x80u) ++p;
+                        if (p - s0 >= 2) {
+                            std::string tok = norm_str.substr(s0, p - s0);
+                            if (!kStop.count(tok)) out.push_back(std::move(tok));
+                        }
+                    } else if (is_cjk_ideograph(cp)) {
+                        std::vector<std::pair<size_t, size_t>> spans;
+                        spans.emplace_back(p, step);
+                        p += step;
+                        while (p < j) {
+                            uint32_t cp2 = 0;
+                            size_t st2 = decode_utf8_cp(norm_str, p, cp2);
+                            if (!is_cjk_ideograph(cp2)) break;
+                            spans.emplace_back(p, st2);
+                            p += st2;
+                        }
+                        if (spans.size() == 1) {
+                            out.push_back(norm_str.substr(spans[0].first, spans[0].second));
+                        } else {
+                            for (size_t k = 0; k + 1 < spans.size(); ++k) {
+                                out.push_back(norm_str.substr(spans[k].first, spans[k].second + spans[k + 1].second));
+                            }
+                        }
+                    } else {
+                        size_t s0 = p;
+                        p += step;
+                        while (p < j) {
+                            uint32_t cp2 = 0;
+                            size_t st2 = decode_utf8_cp(norm_str, p, cp2);
+                            if (cp2 < 0x80u || is_cjk_ideograph(cp2)) break;
+                            p += st2;
+                        }
+                        out.push_back(norm_str.substr(s0, p - s0));
+                    }
+                }
+            }
         }
         i = j;
     }
