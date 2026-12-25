@@ -1,6 +1,8 @@
 # MemKernel-Mac
 
-**Apple Silicon Metal-optimized fork of [MemKernel](https://github.com/flufy3d/MemKernel)** — 51% less code, 4x faster cold Metal recall, microsecond hot cache hits, and a zero-dependency local **MCP Memory Bus** for Claude Code, Codex, Cursor, OpenCode, Antigravity, `dim`, and DeepSeek Harness (`dsh`).
+English | [简体中文](README_zh.md)
+
+**Apple Silicon Metal-optimized fork of [MemKernel](https://github.com/flufy3d/MemKernel)** — 27% leaner codebase, 4x faster cold Metal recall, microsecond hot cache hits, shared Unix-socket Metal daemon + 35 KB native C11 shim, and a zero-dependency local **MCP Memory Bus** for Claude Code, Codex, Cursor, OpenCode, Antigravity, `dim`, and DeepSeek Harness (`dsh`).
 
 > **Upstream Attribution**: All core Ring-0 memory algorithms (5-zone fixed-byte layout, 8 physical invariants, atomic Tx rollback, Log-Det read/evict duality, Facility Location gating, and `U > T > A` trust isolation) originate from [`flufy3d/MemKernel`](https://github.com/flufy3d/MemKernel). This fork preserves the upstream commit history and license while specializing the native runtime for macOS Apple Silicon (arm64 + Metal) and adding a model-agnostic local MCP adapter.
 
