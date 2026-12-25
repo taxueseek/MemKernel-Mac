@@ -234,6 +234,7 @@ public:
     std::vector<std::string> item_entities(uint16_t item_id) const;
     std::vector<uint16_t> item_canonical_ids(uint16_t item_id) const;
     bool is_history_item(uint16_t item_id) const;
+    int32_t active_count(bool include_history = true) const;
     std::vector<ActiveItemInfo> active_items(bool include_history = true) const;
     std::vector<std::pair<uint16_t, std::vector<uint16_t>>> dirty_canonical_clusters() const;
 

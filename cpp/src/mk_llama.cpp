@@ -45,12 +45,12 @@ std::string rerank_body_str(const std::string & ins, const std::string & q, cons
     return "<Instruct>: " + ins + "\n<Query>: " + q + "\n<Document>: " + doc;
 }
 
-inline void add_seq_tokens(llama_batch_ext * batch, llama_seq_id sid, const int32_t * toks, size_t n, llama_pos pos0) {
+inline void add_seq_tokens(llama_batch_ext * batch, llama_seq_id sid, const int32_t * toks, size_t n, llama_pos pos0, bool output_last = true) {
     for (size_t i = 0; i < n; ++i) {
         int32_t bi = llama_batch_ext_add_token(batch, sid, toks[i]);
         llama_pos pos = pos0 + llama_pos(i);
         llama_batch_ext_set_pos(batch, bi, &pos);
-        llama_batch_ext_set_output_embd(batch, bi, true);
+        llama_batch_ext_set_output_embd(batch, bi, output_last && (i + 1 == n));
     }
 }
 
@@ -316,7 +316,7 @@ void LlamaEmbedder::ensure_query_prefix_locked() {
     if (q_prefix_warm_ || q_prefix_ids_.empty()) return;
     llama_memory_clear(llama_get_memory(ctx_), false);
     llama_batch_ext_clear(batch_);
-    add_seq_tokens(batch_, 0, q_prefix_ids_.data(), q_prefix_ids_.size(), 0);
+    add_seq_tokens(batch_, 0, q_prefix_ids_.data(), q_prefix_ids_.size(), 0, false);
     if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_) == 0) q_prefix_warm_ = true;
 }
 
@@ -466,7 +466,7 @@ void LlamaReranker::init_context(const LlamaBackendConfig & cfg) {
         if (!p_ids.empty() && int32_t(p_ids.size()) <= int32_t(llama_n_ubatch(ctx_))) {
             llama_memory_clear(llama_get_memory(ctx_), false);
             llama_batch_ext_clear(batch_);
-            add_seq_tokens(batch_, 0, p_ids.data(), p_ids.size(), 0);
+            add_seq_tokens(batch_, 0, p_ids.data(), p_ids.size(), 0, false);
             if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_) == 0) cached_prefix_ids_ = std::move(p_ids);
             else llama_memory_clear(llama_get_memory(ctx_), false);
         }
@@ -474,7 +474,7 @@ void LlamaReranker::init_context(const LlamaBackendConfig & cfg) {
 }
 
 LlamaReranker::~LlamaReranker() { if (batch_) llama_batch_ext_free(batch_); if (ctx_) llama_free(ctx_); if (own_model_ && model_) llama_model_free(model_); }
-void LlamaReranker::clear_cache() { std::lock_guard<std::mutex> lk(mu_); cache_.clear(); cache_order_.clear(); }
+void LlamaReranker::clear_cache() { std::lock_guard<std::mutex> lk(mu_); cache_.clear(); cache_order_.clear(); doc_tail_cache_.clear(); doc_tail_order_.clear(); }
 double LlamaReranker::prewarm(const std::string & instruction) {
     std::lock_guard<std::mutex> lk(mu_);
     auto ins_ids = tokenize_raw(std::string("<Instruct>: ") + instruction + "\n<Query>:", false);
@@ -492,7 +492,7 @@ double LlamaReranker::prewarm(const std::string & instruction) {
     llama_memory_clear(mem, false);
     cached_prefix_ids_.clear();
     llama_batch_ext_clear(batch_);
-    add_seq_tokens(batch_, 0, p_ids.data(), p_ids.size(), 0);
+    add_seq_tokens(batch_, 0, p_ids.data(), p_ids.size(), 0, false);
     if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_) != 0) {
         llama_memory_clear(mem, false);
         throw std::runtime_error("LlamaReranker: prewarm decode failed");
@@ -515,9 +515,9 @@ std::vector<float> LlamaReranker::score_shared_prefix(
     while (lcp < P && lcp < prev_p && p_ids[size_t(lcp)] == cached_prefix_ids_[size_t(lcp)]) ++lcp;
 
     // Fused 1-pass Metal rerank governed by calibrated roofline crossover:
-    // T_1pass < T_2pass iff (B_all - 1) * q_diff <= kFusedMaxExtraTokens (~24 tok on Apple Silicon Q8_0).
-    // Also retains seq 1's [lcp, P) query prefix in seq 0 at zero GPU cost for follow-up hits.
-    constexpr int64_t kFusedMaxExtraTokens = 24;
+    // On Apple Silicon Metal, a 2nd GPU pass costs ~11-15ms dispatch overhead while recomputing
+    // 1 extra query token in a fused 1-pass costs ~0.12ms.
+    constexpr int64_t kFusedMaxExtraTokens = 96;
     const int32_t B_all = int32_t(tails.size()), q_diff = P - lcp;
     int32_t total_tail = 0; for (const auto & t : tails) total_tail += int32_t(t.size());
     const int64_t extra_q_toks = int64_t(B_all - 1) * int64_t(q_diff);
@@ -530,8 +530,8 @@ std::vector<float> LlamaReranker::score_shared_prefix(
         for (int32_t c = 0; c < B_all; ++c) llama_memory_seq_cp(mem, 0, c + 1, 0, lcp);
         llama_batch_ext_clear(batch_);
         for (int32_t c = 0; c < B_all; ++c) {
-            add_seq_tokens(batch_, c + 1, p_ids.data() + lcp, size_t(q_diff), lcp);
-            add_seq_tokens(batch_, c + 1, tails[size_t(c)].data(), tails[size_t(c)].size(), P);
+            add_seq_tokens(batch_, c + 1, p_ids.data() + lcp, size_t(q_diff), lcp, false);
+            add_seq_tokens(batch_, c + 1, tails[size_t(c)].data(), tails[size_t(c)].size(), P, true);
         }
         if (int32_t rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_); rc != 0) {
             reset_kv_and_cache();
@@ -556,7 +556,7 @@ std::vector<float> LlamaReranker::score_shared_prefix(
         else { llama_memory_seq_rm(mem, 0, lcp, -1); for (int32_t c = 1; c <= chunk_size_; ++c) llama_memory_seq_rm(mem, c, -1, -1); }
         if (lcp < P) {
             llama_batch_ext_clear(batch_);
-            add_seq_tokens(batch_, 0, p_ids.data() + lcp, size_t(P - lcp), lcp);
+            add_seq_tokens(batch_, 0, p_ids.data() + lcp, size_t(P - lcp), lcp, false);
             if (llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_) != 0) {
                 reset_kv_and_cache();
                 throw std::runtime_error("LlamaReranker: prefix decode failed");
@@ -652,15 +652,24 @@ std::vector<float> LlamaReranker::score(
 
     auto head_ids = tokenize_raw(rerank_head_str(ins, q), false);
     std::vector<std::vector<int32_t>> tails; tails.reserve(miss_docs.size());
-    bool can_share = true; int32_t max_tail = 0;
-    for (const auto & d : miss_docs) {
-        auto body = tokenize_raw(rerank_body_str(ins, q, d), false);
-        if (body.size() <= head_ids.size() || !std::equal(head_ids.begin(), head_ids.end(), body.begin())) { can_share = false; break; }
-        std::vector<int32_t> tail; tail.reserve((body.size() - head_ids.size()) + suffix_ids_.size());
-        tail.insert(tail.end(), body.begin() + ptrdiff_t(head_ids.size()), body.end());
-        tail.insert(tail.end(), suffix_ids_.begin(), suffix_ids_.end());
-        max_tail = std::max(max_tail, int32_t(tail.size()));
-        tails.push_back(std::move(tail));
+    bool can_share = !head_ids.empty(); int32_t max_tail = 0;
+    if (can_share) {
+        for (const auto & d : miss_docs) {
+            auto dit = doc_tail_cache_.find(d);
+            if (dit != doc_tail_cache_.end()) {
+                max_tail = std::max(max_tail, int32_t(dit->second.size()));
+                tails.push_back(dit->second);
+            } else {
+                auto d_toks = tokenize_raw(" " + d, false);
+                if (d_toks.empty()) { can_share = false; break; }
+                std::vector<int32_t> tail; tail.reserve(d_toks.size() + suffix_ids_.size());
+                tail.insert(tail.end(), d_toks.begin(), d_toks.end());
+                tail.insert(tail.end(), suffix_ids_.begin(), suffix_ids_.end());
+                max_tail = std::max(max_tail, int32_t(tail.size()));
+                cache_put(doc_tail_cache_, doc_tail_order_, kMaxDocTailCacheEntries, d, tail);
+                tails.push_back(std::move(tail));
+            }
+        }
     }
 
     const int32_t P = int32_t(prefix_ids_.size() + head_ids.size());

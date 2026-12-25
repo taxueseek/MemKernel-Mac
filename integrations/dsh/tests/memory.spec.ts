@@ -57,6 +57,16 @@ describe('recall', () => {
     expect(JSON.stringify(system)).toContain('- Writes {{name}} in Chinese.')
   })
 
+  it('omits active [U] facts already in the system profile from the recall block', async () => {
+    service.profile = [FACT.text]
+    service.items = [FACT, { text: 'Tool reported port 7443.', src: 'T', superseded: false }]
+    const { agent, model } = await harness(service)
+    await say(await agent('a'), 'Which port?')
+    const text = shown(model.requests[0])
+    expect(count(text, FACT.text)).toBe(1)
+    expect(text).toContain('[T] Tool reported port 7443.')
+  })
+
   it('answers the memory_recall tool', async () => {
     service.items = [FACT]
     const { agent, model } = await harness(service, [toolCall('memory_recall', { query: 'port' }), reply('ok')])

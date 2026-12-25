@@ -153,7 +153,10 @@ private:
     double load_ms_ = 0.0;
     std::unordered_map<std::string, float> cache_;
     std::deque<std::string> cache_order_;
+    std::unordered_map<std::string, std::vector<int32_t>> doc_tail_cache_;
+    std::deque<std::string> doc_tail_order_;
     static constexpr size_t kMaxCacheEntries = 16384;
+    static constexpr size_t kMaxDocTailCacheEntries = 4096;
     mutable std::mutex mu_;
 };
 

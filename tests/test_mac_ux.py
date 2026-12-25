@@ -387,3 +387,56 @@ def test_launchd_plist_structure_and_swiftbar_zero_wake(tmp_path: Path):
     out = subprocess.check_output([sys.executable, str(SWIFTBAR_PLUGIN)], text=True, env=env)
     assert "MK Off" in out
     assert "Unload Metal Weights" in out
+
+
+def test_fast_rss_active_count_and_profile_delta_suppression(tmp_path: Path):
+    """Verify O(1) active_count, zero-subprocess Mach RSS, compact schema, and per-connection profile delta."""
+    # 1. Native Mach RSS must return positive MiB in sub-millisecond time
+    t0 = time.perf_counter()
+    rss = mcp_daemon.current_rss_mb()
+    rss_ms = (time.perf_counter() - t0) * 1000.0
+    assert rss > 5.0 and rss_ms < 5.0, f"unexpected RSS={rss} MiB or slow query={rss_ms:.2f} ms"
+
+    # 2. Store.active_count() matches len(active_items()) for active & history
+    st = MemKernelStore(_CharTokenizer(), _ConstEmbedder(), reranker=None, config=StoreConfig(capacity_bytes=65536))
+    seq0 = st.mutation_seq
+    i1 = st.write_item("Service alpha runs on port 8100.", src="U", tier="core")
+    st.write_item("Service beta runs on port 8200.", src="U", tier="durable")
+    st.supersede_items([i1], "Service alpha runs on port 8101.", src="U", tier="core")
+    assert st.mutation_seq > seq0
+    assert st.active_count(include_history=False) == len(st.active_items(include_history=False)) == 2
+    assert st.active_count(include_history=True) == len(st.active_items(include_history=True)) == 3
+
+    # 3. MCP schema stays compact (< 3000 chars, down from 4545) while preserving all 7 tools
+    tools_json = json.dumps(mcp_daemon.TOOLS, ensure_ascii=False, separators=(",", ":"))
+    assert len(mcp_daemon.TOOLS) == 7
+    assert len(tools_json) < 3000, f"MCP schema regressed to {len(tools_json)} chars"
+
+    # 4. Per-connection profile delta suppression sends full profile once, omits repeat, refreshes after mutation
+    engine = mcp_daemon.SharedKernelEngine(
+        stores_dir=tmp_path / "stores",
+        readable_dir=tmp_path / "readable",
+        state_path=tmp_path / "state.json",
+        sock_path=tmp_path / "d.sock",
+        backend="cpu_hash",
+        idle_unload_s=0.0,
+    )
+    try:
+        ctx: dict[str, object] = {"cwd": str(tmp_path)}
+        engine.call_tool("mem_write", {"fact": "Global rule: prefer concise Chinese replies.", "tier": "core"}, cwd=str(tmp_path), conn_ctx=ctx)
+        engine.call_tool("mem_write", {"fact": "Project gamma listens on port 9301.", "entities": ["gamma", "9301"], "tier": "durable"}, cwd=str(tmp_path), conn_ctx=ctx)
+
+        r1 = engine.call_tool("mem_recall", {"query": "gamma port 9301"}, cwd=str(tmp_path), conn_ctx=ctx)
+        assert "profile" in r1 and any("concise Chinese" in c for c in r1["profile"]["user_core"])
+        assert "profile_unchanged" not in r1
+
+        r2 = engine.call_tool("mem_recall", {"query": "gamma port 9301"}, cwd=str(tmp_path), conn_ctx=ctx)
+        assert r2.get("profile_unchanged") is True and "profile" not in r2
+        assert any("9301" in h["text"] for h in r2["hits"])
+
+        # Updating a core rule invalidates profile_sig -> next recall delivers updated profile
+        engine.call_tool("mem_write", {"fact": "Global rule: never use emojis in code comments.", "tier": "core"}, cwd=str(tmp_path), conn_ctx=ctx)
+        r3 = engine.call_tool("mem_recall", {"query": "gamma port 9301"}, cwd=str(tmp_path), conn_ctx=ctx)
+        assert "profile" in r3 and any("never use emojis" in c for c in r3["profile"]["user_core"])
+    finally:
+        engine.close()

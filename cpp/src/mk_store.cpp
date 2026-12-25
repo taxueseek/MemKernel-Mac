@@ -13,6 +13,10 @@
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #  include <arm_neon.h>
 #endif
+#ifdef __APPLE__
+#  define ACCELERATE_NEW_LAPACK
+#  include <Accelerate/Accelerate.h>
+#endif
 
 namespace mk {
 
@@ -880,10 +884,51 @@ std::vector<double> Store::compute_leverage_scores_unlocked() const {
     }
     if (act_iids.empty()) return lev;
 
-    const size_t du = size_t(d);
+    const size_t du = size_t(d), n_act = act_iids.size();
     std::vector<double> L(du * du, 0.0);
     for (size_t i = 0; i < du; ++i) L[i * du + i] = 1.0;
-    for (size_t idx = 0; idx < act_iids.size(); ++idx) {
+#ifdef __APPLE__
+    // Build scaled matrix B (n_act x d) where row i = sqrt(alpha * rho_i) * v_i,
+    // then compute L = I + B^T B via Apple AMX-accelerated BLAS dsyrk.
+    std::vector<double> Vd(n_act * du), Bd(n_act * du);
+    for (size_t idx = 0; idx < n_act; ++idx) {
+        double sw = std::sqrt(alpha * act_rho[idx]);
+        const float * v = &act_vecs[idx * du];
+        double * vd = &Vd[idx * du], * bd = &Bd[idx * du];
+        for (size_t k = 0; k < du; ++k) { double x = double(v[k]); vd[k] = x; bd[k] = sw * x; }
+    }
+    cblas_dsyrk(CblasRowMajor, CblasLower, CblasTrans, int(du), int(n_act), 1.0, Bd.data(), int(du), 1.0, L.data(), int(du));
+    // Lower-triangular Cholesky in-place (row-major L -> column-major U^T, so CblasLower row-major == 'U' col-major).
+    __LAPACK_int n_lap = __LAPACK_int(du), info = 0;
+    char uplo = 'U';
+    dpotrf_(&uplo, &n_lap, L.data(), &n_lap, &info);
+    if (info != 0) {
+        // Fallback with floor clamping matching scalar path if near-singular
+        std::fill(L.begin(), L.end(), 0.0);
+        for (size_t i = 0; i < du; ++i) L[i * du + i] = 1.0;
+        cblas_dsyrk(CblasRowMajor, CblasLower, CblasTrans, int(du), int(n_act), 1.0, Bd.data(), int(du), 1.0, L.data(), int(du));
+        for (size_t i = 0; i < du; ++i) {
+            double * ri = &L[i * du];
+            for (size_t j = 0; j < i; ++j) {
+                double sum = ri[j]; const double * rj = &L[j * du];
+                for (size_t k = 0; k < j; ++k) sum -= ri[k] * rj[k];
+                ri[j] = sum / rj[j];
+            }
+            double diag = ri[i];
+            for (size_t k = 0; k < i; ++k) diag -= ri[k] * ri[k];
+            ri[i] = std::sqrt(std::max(1e-9, diag));
+        }
+    }
+    // Solve Y * L^T = Vd (i.e. L * y_i = v_i for every row i) in one BLAS dtrsm call.
+    cblas_dtrsm(CblasRowMajor, CblasRight, CblasLower, CblasTrans, CblasNonUnit,
+                int(n_act), int(du), 1.0, L.data(), int(du), Vd.data(), int(du));
+    for (size_t idx = 0; idx < n_act; ++idx) {
+        const double * y = &Vd[idx * du];
+        double y2 = cblas_ddot(int(du), y, 1, y, 1);
+        lev[act_iids[idx]] = std::min(0.9999, std::max(0.0, alpha * act_rho[idx] * y2));
+    }
+#else
+    for (size_t idx = 0; idx < n_act; ++idx) {
         double w = alpha * act_rho[idx]; const float * v = &act_vecs[idx * du];
         for (size_t r = 0; r < du; ++r) {
             double wr = w * v[r]; double * rl = &L[r * du];
@@ -902,7 +947,7 @@ std::vector<double> Store::compute_leverage_scores_unlocked() const {
         ri[i] = std::sqrt(std::max(1e-9, diag));
     }
     std::vector<double> y(du, 0.0);
-    for (size_t idx = 0; idx < act_iids.size(); ++idx) {
+    for (size_t idx = 0; idx < n_act; ++idx) {
         const float * v = &act_vecs[idx * du]; double y2 = 0.0;
         for (size_t i = 0; i < du; ++i) {
             double sum = v[i]; const double * ri = &L[i * du];
@@ -911,6 +956,7 @@ std::vector<double> Store::compute_leverage_scores_unlocked() const {
         }
         lev[act_iids[idx]] = std::min(0.9999, std::max(0.0, alpha * act_rho[idx] * y2));
     }
+#endif
     return lev;
 }
 
@@ -1137,6 +1183,27 @@ uint16_t Store::supersede_items(
     const std::vector<uint16_t> & target_ids, const std::string & new_text,
     ItemSrc src, ItemOwner owner, ItemTier tier, const std::vector<std::string> & entities, ItemKind kind, bool is_merge
 ) {
+    // Pre-embed replacement text outside WriteGuard when source lock permits, avoiding reader stalls during GPU pass.
+    std::vector<float> pre_vec;
+    const std::vector<float> * pre_ptr = nullptr;
+    if (!is_tx_owner_unlocked()) {
+        std::string clean = neutralize_xml(clean_text(new_text));
+        if (!clean.empty()) {
+            bool allowed = true;
+            {
+                ReadGuard rlk(*this);
+                for (uint16_t tid : target_ids) {
+                    if (tid < layout_.M && items_[tid].status == uint8_t(ItemStatus::ACTIVE) && !can_override(src, meta_src(items_[tid].meta))) {
+                        allowed = false; break;
+                    }
+                }
+            }
+            if (allowed) {
+                pre_vec = provider_.embed_docs({clean}, layout_.dim);
+                if (int32_t(pre_vec.size()) >= layout_.dim) pre_ptr = &pre_vec;
+            }
+        }
+    }
     WriteGuard lk(*this);
     std::vector<uint16_t> valid;
     for (uint16_t tid : target_ids) if (tid < layout_.M && items_[tid].status == uint8_t(ItemStatus::ACTIVE)) valid.push_back(tid);
@@ -1167,7 +1234,7 @@ uint16_t Store::supersede_items(
         }
         delete_item_unlocked(tid);
     }
-    uint16_t niid = write_item_unlocked(new_text, kind, src, owner, tier, ients, kNone16, is_merge ? kIfMerged : 0, true, {});
+    uint16_t niid = write_item_unlocked(new_text, kind, src, owner, tier, ients, kNone16, is_merge ? kIfMerged : 0, true, {}, pre_ptr);
     if (niid != kNone16) {
         items_[niid].useful_hits = uint16_t(std::min<uint32_t>(65535u, ihits));
         items_[niid].src_count = uint16_t(std::min<size_t>(65535u, std::max<size_t>(1, valid.size())));
@@ -1230,6 +1297,17 @@ std::vector<uint16_t> Store::write_tool_output(const std::string & tool_text, co
 }
 
 // ================================================================ Active items & Dirty clusters
+int32_t Store::active_count(bool include_history) const {
+    ReadGuard lk(*this);
+    int32_t cnt = 0;
+    for (int32_t iid = 0; iid < layout_.M; ++iid) {
+        if (items_[iid].status != uint8_t(ItemStatus::ACTIVE)) continue;
+        if (!include_history && is_history_item_unlocked(uint16_t(iid))) continue;
+        ++cnt;
+    }
+    return cnt;
+}
+
 std::vector<ActiveItemInfo> Store::active_items(bool include_history) const {
     ReadGuard lk(*this);
     std::vector<ActiveItemInfo> out;
@@ -1554,7 +1632,7 @@ ReadResult Store::read(const std::string & query, const ReadOptions & opts, cons
             eval_idx.reserve(cap_k); eval_docs.reserve(cap_k);
             for (size_t i = 0; i < K_sel; ++i) {
                 const bool competitive = (i < min_k) || cands[i].a_rel >= 0.05 || cands[i].hop > 0.04 ||
-                                         cands[i].sparse >= 0.25 || (cands[i].is_history && cands[i].a_rel >= 0.01);
+                                         cands[i].sparse >= 0.50 || (cands[i].is_history && cands[i].a_rel >= 0.01);
                 if (eval_idx.size() < cap_k && competitive) {
                     eval_idx.push_back(i);
                     eval_docs.push_back(rr_docs[i]);

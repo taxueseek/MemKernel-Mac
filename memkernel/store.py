@@ -147,6 +147,8 @@ class MemKernelStore:
     @property
     def style_item_id(self) -> int: return int(self._native.style_item_id)
     @property
+    def mutation_seq(self) -> int: return int(self._native.mutation_seq)
+    @property
     def stats_counters(self) -> dict[str, int]: return dict(self._native.counters())
 
     def buffer_bytes(self) -> int: return int(self._native.buffer_bytes())
@@ -172,6 +174,7 @@ class MemKernelStore:
     def item_entities(self, item_id: int) -> list[str]: return list(self._native.item_entities(int(item_id)))
     def item_canonical_ids(self, item_id: int) -> set[int]: return {int(x) for x in self._native.item_canonical_ids(int(item_id))}
     def is_history_item(self, item_id: int) -> bool: return bool(self._native.is_history_item(int(item_id)))
+    def active_count(self, *, include_history: bool = True) -> int: return int(self._native.active_count(include_history=bool(include_history)))
 
     def active_items(self, *, include_history: bool = True) -> list[dict[str, Any]]:
         return [{"item_id": int(it.item_id), "text": str(it.text), "kind": ItemKind(int(it.kind)).name,

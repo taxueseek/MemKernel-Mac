@@ -301,6 +301,7 @@ static int connect_unix_once(const char * sock_path) {
 static int connect_daemon(const char * sock_path, const char * py_bin, const char * daemon_script, int timeout_ms) {
     bool spawned = false;
     int waited = 0;
+    int backoff_ms = 2;
     while (waited <= timeout_ms) {
         int fd = connect_unix_once(sock_path);
         if (fd >= 0) return fd;
@@ -308,9 +309,13 @@ static int connect_daemon(const char * sock_path, const char * py_bin, const cha
             spawn_daemon(sock_path, py_bin, daemon_script);
             spawned = true;
         }
-        struct timespec ts = {0, 50 * 1000 * 1000L}; /* 50 ms */
+        struct timespec ts = {0, (long)backoff_ms * 1000000L};
         nanosleep(&ts, NULL);
-        waited += 50;
+        waited += backoff_ms;
+        if (backoff_ms < 50) {
+            backoff_ms *= 2;
+            if (backoff_ms > 50) backoff_ms = 50;
+        }
     }
     return -1;
 }

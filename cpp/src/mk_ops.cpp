@@ -199,6 +199,16 @@ std::pair<std::string, std::unordered_set<uint16_t>> format_existing_ctx(
     const int32_t per_q = std::max<int32_t>(3, k_ctx / std::max<int32_t>(1, int32_t(queries.size())));
     ReadOptions ro;
     ro.record_hits = false; ro.use_reranker = false; ro.include_history = false; ro.include_src_a = false; ro.token_budget = 600;
+    // Batch pre-embed multiple context queries in one GPU pass so per-query store.read() hits embed cache.
+    if (queries.size() > 1 && store.provider().embedder() != nullptr && store.active_count(false) > 0) {
+        std::vector<std::string> batch_q;
+        batch_q.reserve(queries.size());
+        for (const auto & q : queries) {
+            std::string cq = clean_text(q);
+            if (!cq.empty()) batch_q.push_back(std::move(cq));
+        }
+        if (batch_q.size() > 1) store.provider().embedder()->embed_full(batch_q, true, store.provider().pause_gate.get(), nullptr);
+    }
     for (const auto & q : queries) {
         if (trim_ws(q).empty()) continue;
         auto res = store.read(q, ro);
@@ -512,6 +522,21 @@ MicroBatchResult MicroBatchUpdater::process(
     json msgs = {{{"role", "system"}, {"content", kExtractSys}}, {{"role", "user"}, {"content", umsg}}};
     auto [obj, _] = llm_->chat_json(msgs, "memkernel_memory_ops", micro_batch_schema(), make_req(cfg_, cfg_.extract_max_tokens, session_id, "micro_batch"));
     if (!obj || !obj->contains("ops") || !(*obj)["ops"].is_array()) { res.parse_ok = false; return res; }
+
+    // Batch pre-embed all candidate facts from this micro-batch in ONE GPU forward pass
+    // so subsequent write_item / supersede_items hit LlamaEmbedder's warm cache (~1us each).
+    if ((*obj)["ops"].size() > 1 && store.provider().embedder() != nullptr) {
+        std::vector<std::string> batch_facts;
+        batch_facts.reserve((*obj)["ops"].size());
+        for (const auto & op_d : (*obj)["ops"]) {
+            if (!op_d.is_object()) continue;
+            std::string op = upper_ascii(op_d.contains("op") ? jstr(op_d["op"]) : "NOOP");
+            if (op == "NOOP") continue;
+            std::string fact = neutralize_xml(clean_text(op_d.contains("fact") ? jstr(op_d["fact"]) : ""));
+            if (!fact.empty()) batch_facts.push_back(std::move(fact));
+        }
+        if (batch_facts.size() > 1) store.provider().embedder()->embed_full(batch_facts, false, store.provider().pause_gate.get(), nullptr);
+    }
 
     std::unordered_set<uint16_t> consumed;
     for (const auto & op_d : (*obj)["ops"]) {

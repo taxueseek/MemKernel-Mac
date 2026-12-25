@@ -185,8 +185,11 @@ export function apply(ctx: Context, config: Config): void {
     if (query === '') return decision
     try {
       const items = await recall(agent.session, query, signal)
-      if (items.length === 0) return decision
-      return { ...decision, messages: decision.messages.concat(memoryMessage(items)) }
+      // Avoid duplicating active [U] facts already injected via the memkernel:profile system prompt section.
+      const profSet = new Set(profiles.get(projectOf(agent.session)) ?? [])
+      const fresh = profSet.size === 0 ? items : items.filter(it => it.superseded || it.src !== 'U' || !profSet.has(it.text))
+      if (fresh.length === 0) return decision
+      return { ...decision, messages: decision.messages.concat(memoryMessage(fresh)) }
     } catch (error) {
       if (!signal.aborted) failOpen(error)
       return decision

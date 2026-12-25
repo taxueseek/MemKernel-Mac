@@ -159,6 +159,8 @@ class Project:
         self.last_error: Optional[str] = None
         self.last_error_at: Optional[str] = None
         self.last_saved_at: Optional[str] = None
+        self._profile_seq: int = -1
+        self._profile_cache: list[str] = []
         self.thread = threading.Thread(target=self._run, name=f"memkernel-{key}", daemon=True)
         self.thread.start()
 
@@ -189,12 +191,19 @@ class Project:
 
     def profile(self) -> list[str]:
         """Lasting facts and rules about the user. [U] only: this text ends up in a system prompt."""
+        st = self.session.store
+        seq = st.mutation_seq
+        if seq == self._profile_seq:
+            return list(self._profile_cache)
         rows = [
-            it for it in self.session.store.active_items(include_history=False)
+            it for it in st.active_items(include_history=False)
             if it["src"] == "U" and it["owner"] == "user" and it["tier"] in ("core", "durable")
         ]
         rows.sort(key=lambda it: (it["tier"] != "core", -it["item_id"]))
-        return [it["text"] for it in rows[:self.cfg.profile_max_user]]
+        res = [it["text"] for it in rows[:self.cfg.profile_max_user]]
+        self._profile_seq = seq
+        self._profile_cache = res
+        return list(res)
 
     def state(self, include_items: bool = False) -> dict[str, Any]:
         out = {
@@ -371,7 +380,8 @@ class MemoryService:
             self.api_key = cfg.llm.api_key or os.environ.get(cfg.llm.api_key_env, "")
             self.llm = build_llm_client(cfg.llm, mock_handler=mock_handler)
             self.tok, self.emb, self.rr = build_retrieval_stack(cfg.retrieval, lazy=False)
-            if cfg.retrieval.backend == "llama_cpp":  # the first call is slow; clients wait only two seconds
+            # C++ LlamaEmbedder/LlamaReranker already run Metal prewarm on GPU init; only warm CPU fallback.
+            if cfg.retrieval.backend == "llama_cpp" and getattr(self.emb, "n_gpu_layers", 0) <= 0:
                 self.emb.embed_query("warm up")
                 if self.rr is not None:
                     self.rr.score("warm up", ["warm up"])

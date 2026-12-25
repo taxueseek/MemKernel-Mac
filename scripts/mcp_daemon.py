@@ -50,23 +50,18 @@ DEFAULT_STORES_DIR = DEFAULT_CACHE_DIR / "stores"
 DEFAULT_READABLE_DIR = DEFAULT_CACHE_DIR / "readable"
 LEGACY_SNAPSHOT = DEFAULT_CACHE_DIR / "mcp_memory.npz"
 
-_SCOPE_PROP = {
-    "type": "string",
-    "enum": ["auto", "project", "global"],
-    "default": "auto",
-    "description": "Memory namespace: auto (project for repo work, global for core rules), project, or global",
-}
+_SCOPE_PROP = {"type": "string", "enum": ["auto", "project", "global"], "default": "auto"}
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "mem_recall",
-        "description": "Recall relevant long-term memories from MemKernel using local Qwen3 Metal embedding + entity graph + 0-decode reranker. Always call before answering questions about past decisions, configs, rules, or preferences.",
+        "description": "Recall long-term memories (local Metal embed+rerank). Call before answering about past decisions, configs, rules, or preferences.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Natural-language recall query"},
-                "max_items": {"type": "integer", "default": 6, "description": "Max recalled items"},
-                "include_history": {"type": "boolean", "default": True, "description": "Include archived SUPERSEDED history items"},
+                "query": {"type": "string"},
+                "max_items": {"type": "integer", "default": 6},
+                "include_history": {"type": "boolean", "default": True},
                 "scope": _SCOPE_PROP,
             },
             "required": ["query"],
@@ -74,13 +69,13 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mem_write",
-        "description": "Write one concise atomic fact (12-36 words, exact literals preserved) into MemKernel with U > T > A trust isolation.",
+        "description": "Store one compact atomic fact (12-36 words, exact paths/ports/versions/dates) with U>T>A trust isolation.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "fact": {"type": "string", "description": "Dense 3rd-person atomic fact preserving paths, ports, versions, dates verbatim"},
-                "entities": {"type": "array", "items": {"type": "string"}, "description": "2-3 canonical entity names (subject + topic/object)"},
-                "src": {"type": "string", "enum": ["U", "T", "A"], "default": "U", "description": "Trust ring: U=user, T=tool, A=assistant"},
+                "fact": {"type": "string"},
+                "entities": {"type": "array", "items": {"type": "string"}},
+                "src": {"type": "string", "enum": ["U", "T", "A"], "default": "U"},
                 "owner": {"type": "string", "enum": ["user", "assistant", "other", "tool"], "default": "user"},
                 "tier": {"type": "string", "enum": ["core", "durable", "event", "buffer"], "default": "durable"},
                 "scope": _SCOPE_PROP,
@@ -90,12 +85,12 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mem_supersede",
-        "description": "Replace outdated memory item(s) by item_id with a newer fact. Enforces U > T > A source lock (T/A cannot override U).",
+        "description": "Replace outdated item_id(s) with updated current-state fact (enforces U>T>A lock).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "target_ids": {"type": "array", "items": {"type": "integer"}, "description": "Existing item_id(s) to supersede"},
-                "new_fact": {"type": "string", "description": "Latest current-state fact"},
+                "target_ids": {"type": "array", "items": {"type": "integer"}},
+                "new_fact": {"type": "string"},
                 "entities": {"type": "array", "items": {"type": "string"}},
                 "src": {"type": "string", "enum": ["U", "T", "A"], "default": "U"},
                 "owner": {"type": "string", "enum": ["user", "assistant", "other", "tool"], "default": "user"},
@@ -107,12 +102,12 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mem_ingest_tool",
-        "description": "Safely store untrusted tool/CI/log/subagent output under src=T isolation so embedded instructions can never override src=U user rules.",
+        "description": "Store untrusted tool/CI/log/subagent output under src=T isolation (cannot override U).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "text": {"type": "string", "description": "Raw untrusted tool or subagent output"},
-                "event_label": {"type": "string", "default": "", "description": "Optional short label for this event"},
+                "text": {"type": "string"},
+                "event_label": {"type": "string", "default": ""},
                 "entities": {"type": "array", "items": {"type": "string"}},
                 "scope": _SCOPE_PROP,
             },
@@ -121,11 +116,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mem_forget",
-        "description": "Delete a specific memory item by item_id (used for human audit/correction).",
+        "description": "Delete a memory item by item_id.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "item_id": {"type": "integer", "description": "Existing item_id to delete"},
+                "item_id": {"type": "integer"},
                 "scope": _SCOPE_PROP,
             },
             "required": ["item_id"],
@@ -133,7 +128,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mem_status",
-        "description": "Inspect MemKernel 5-zone physical byte usage, pressure, active items count, daemon state, and 3-section profile.",
+        "description": "Inspect byte usage, pressure, active count, daemon state, and profile.",
         "inputSchema": {
             "type": "object",
             "properties": {"scope": _SCOPE_PROP},
@@ -141,11 +136,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mem_sleep",
-        "description": "Garbage-collect orphan entities and evict low-leverage items down to target pressure watermark.",
+        "description": "GC orphan entities and evict low-leverage items down to target_water.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "target_water": {"type": "number", "default": 0.90, "description": "Target pressure watermark in (0, 1)"},
+                "target_water": {"type": "number", "default": 0.90},
                 "scope": _SCOPE_PROP,
             },
         },
@@ -162,14 +157,42 @@ def project_scope_key(cwd: str) -> str:
     return f"{slug or 'project'}-{digest}"
 
 
-def current_rss_mb() -> float:
-    """Return live resident memory in MiB (only called on state transitions / status queries, never on recall hot path)."""
+class _MachTaskBasicInfo(ctypes.Structure):
+    _fields_ = [
+        ("virtual_size", ctypes.c_uint64),
+        ("resident_size", ctypes.c_uint64),
+        ("resident_size_max", ctypes.c_uint64),
+        ("user_time_sec", ctypes.c_int32),
+        ("user_time_usec", ctypes.c_int32),
+        ("system_time_sec", ctypes.c_int32),
+        ("system_time_usec", ctypes.c_int32),
+        ("policy", ctypes.c_int32),
+        ("suspend_count", ctypes.c_int32),
+    ]
+
+
+_MACH_LIB = None
+_MACH_SELF = 0
+_MACH_TASK_BASIC_INFO = 20
+_MACH_TASK_BASIC_INFO_COUNT = ctypes.sizeof(_MachTaskBasicInfo) // 4
+if sys.platform == "darwin":
     try:
-        out = subprocess.check_output(["ps", "-o", "rss=", "-p", str(os.getpid())], text=True, stderr=subprocess.DEVNULL).strip()
-        if out.isdigit():
-            return round(int(out) / 1024.0, 1)
+        _MACH_LIB = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        _MACH_LIB.mach_task_self.restype = ctypes.c_uint32
+        _MACH_LIB.task_info.argtypes = [ctypes.c_uint32, ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        _MACH_LIB.task_info.restype = ctypes.c_int32
+        _MACH_SELF = int(_MACH_LIB.mach_task_self())
     except OSError:
-        pass
+        _MACH_LIB = None
+
+
+def current_rss_mb() -> float:
+    """Return live resident memory in MiB via Mach task_info (~1.5 us, zero subprocess fork)."""
+    if _MACH_LIB is not None:
+        info = _MachTaskBasicInfo()
+        cnt = ctypes.c_uint32(_MACH_TASK_BASIC_INFO_COUNT)
+        if _MACH_LIB.task_info(_MACH_SELF, _MACH_TASK_BASIC_INFO, ctypes.byref(info), ctypes.byref(cnt)) == 0:
+            return round(info.resident_size / 1048576.0, 1)
     ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     divisor = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
     return round(ru / divisor, 1)
@@ -272,6 +295,7 @@ class SharedKernelEngine:
         self._rr = None
         self._stores: dict[str, Any] = {}
         self._store_paths: dict[str, Path] = {}
+        self._profile_cache: dict[str, tuple[int, dict[str, Any]]] = {}
         self._recent_writes: deque[dict[str, Any]] = deque(maxlen=8)
         self._unload_count = 0
         self._reload_count = 0
@@ -369,14 +393,15 @@ class SharedKernelEngine:
             was_hot = self._emb is not None
             self._stores.clear()
             self._store_paths.clear()
+            self._profile_cache.clear()
             self._tok = None
             self._emb = None
             self._rr = None
             if was_hot:
                 self._unload_count += 1
             gc.collect()
-            self._write_state_file()
-            return {"unloaded": was_hot, "rss_mb": current_rss_mb(), "unload_count": self._unload_count}
+            rss = self._write_state_file()
+            return {"unloaded": was_hot, "rss_mb": rss, "unload_count": self._unload_count}
 
     def start_background_tasks(self, *, prewarm: bool = False) -> None:
         if prewarm and self._prewarm_thread is None:
@@ -423,23 +448,24 @@ class SharedKernelEngine:
         with self._lock:
             self._write_state_file(stopped=True)
 
-    def _write_state_file(self, *, stopped: bool = False) -> None:
+    def _write_state_file(self, *, stopped: bool = False) -> float:
         scopes: dict[str, dict[str, Any]] = {}
         for name, st in self._stores.items():
             try:
                 scopes[name] = {
                     "pressure": round(st.pressure(), 4),
-                    "active_items": len(st.active_items(include_history=False)),
+                    "active_items": st.active_count(include_history=False),
                     "path": str(self._store_paths[name]),
                     "readable": str(self._readable_path(name)),
                 }
             except Exception:
                 continue
+        rss = current_rss_mb()
         payload = {
             "pid": os.getpid(),
             "socket": str(self.sock_path),
             "model_state": "stopped" if stopped else ("hot" if self._emb is not None else "idle_unloaded"),
-            "rss_mb": current_rss_mb(),
+            "rss_mb": rss,
             "idle_unload_s": self.idle_unload_s,
             "idle_for_s": round(max(0.0, time.monotonic() - self._last_active), 1),
             "uptime_s": round(max(0.0, time.time() - self._started_at), 1),
@@ -451,9 +477,28 @@ class SharedKernelEngine:
             "updated_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
         }
         try:
-            atomic_write_text(self.state_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            atomic_write_text(self.state_path, json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
         except Exception as exc:
             sys.stderr.write(f"[memkernel-daemon] state file write warning: {exc}\n")
+        return rss
+
+    def _profile_locked(self, scope_name: str, st: Any) -> dict[str, Any]:
+        seq = st.mutation_seq
+        cached = self._profile_cache.get(scope_name)
+        if cached is not None and cached[0] == seq:
+            p = cached[1]
+            return {
+                "user_core": list(p.get("user_core") or ()),
+                "assistant_identity": list(p.get("assistant_identity") or ()),
+                "style_focus": str(p.get("style_focus") or ""),
+            }
+        p = st.build_profile_sections(max_user_items=12, max_ai_items=6)
+        self._profile_cache[scope_name] = (seq, p)
+        return {
+            "user_core": list(p.get("user_core") or ()),
+            "assistant_identity": list(p.get("assistant_identity") or ()),
+            "style_focus": str(p.get("style_focus") or ""),
+        }
 
     def daemon_status(self) -> dict[str, Any]:
         with self._lock:
@@ -500,7 +545,14 @@ class SharedKernelEngine:
                 "items": st.active_items(include_history=include_history),
             }
 
-    def call_tool(self, name: str, args: dict[str, Any], *, cwd: Optional[str] = None) -> dict[str, Any]:
+    def call_tool(
+        self,
+        name: str,
+        args: dict[str, Any],
+        *,
+        cwd: Optional[str] = None,
+        conn_ctx: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
         with self._lock:
             self._last_active = time.monotonic()
             req_scope = str(args.get("scope", "auto"))
@@ -514,37 +566,67 @@ class SharedKernelEngine:
 
                 t0 = time.perf_counter()
                 raw_hits = st.read(query, max_items=max_items, include_history=inc_hist)
-                hits = [self._format_hit(h, sc) for h in raw_hits]
-                prof = st.build_profile_sections(max_user_items=12, max_ai_items=6)
+                hits = [self._format_hit(h, sc, sc) for h in raw_hits]
+                prof = self._profile_locked(sc, st)
 
                 # Dual-layer merge: when recalling in a project slot under auto scope,
-                # surface global [U] core rules and strong global hits without duplicating text.
+                # surface global [U] core rules and strong global hits without duplicating work or text.
                 if req_scope == "auto" and sc != "global" and self.single_snapshot is None:
                     gp = self._scope_to_path("global")
                     if gp.is_file():
                         gst, _ = self._get_store_locked("global")
-                        gprof = gst.build_profile_sections(max_user_items=12, max_ai_items=6)
-                        seen_core = set(prof.get("user_core") or [])
-                        merged_core = list(gprof.get("user_core") or []) + [
-                            x for x in (prof.get("user_core") or []) if x not in set(gprof.get("user_core") or [])
-                        ]
+                        gprof = self._profile_locked("global", gst)
+                        gcore = gprof.get("user_core") or []
+                        gcore_set = set(gcore)
+                        merged_core = list(gcore) + [x for x in (prof.get("user_core") or []) if x not in gcore_set]
                         prof["user_core"] = merged_core[:12]
                         if not prof.get("style_focus") and gprof.get("style_focus"):
                             prof["style_focus"] = gprof["style_focus"]
                         if len(hits) < max_items:
-                            seen_txt = {h["text"] for h in hits}
-                            ghits = gst.read(query, max_items=max_items - len(hits), include_history=inc_hist)
-                            for h in ghits:
-                                fh = self._format_hit(h, "global")
-                                if fh["text"] not in seen_txt:
-                                    hits.append(fh)
-                                    seen_txt.add(fh["text"])
+                            g_total = gst.active_count(include_history=inc_hist)
+                            # Skip a second Metal rerank pass when project already matched AND every
+                            # global item is already surfaced verbatim in profile["user_core"].
+                            need_global_read = g_total > 0 and (len(hits) == 0 or g_total > len(gcore))
+                            if need_global_read:
+                                seen_txt = {h["text"] for h in hits}
+                                ghits = gst.read(query, max_items=max_items - len(hits), include_history=inc_hist)
+                                for h in ghits:
+                                    fh = self._format_hit(h, "global", sc)
+                                    if fh["text"] not in seen_txt:
+                                        hits.append(fh)
+                                        seen_txt.add(fh["text"])
 
                 ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                hits.sort(key=lambda h: (h["is_history"], -h["rerank_score"]))
+                hits.sort(key=lambda h: (bool(h.get("is_history", False)), -h["rerank_score"]))
                 hits = hits[:max_items]
+                compact_prof: dict[str, Any] = {}
+                if prof.get("user_core"):
+                    compact_prof["user_core"] = prof["user_core"]
+                if prof.get("assistant_identity"):
+                    compact_prof["assistant_identity"] = prof["assistant_identity"]
+                if prof.get("style_focus"):
+                    compact_prof["style_focus"] = prof["style_focus"]
+
                 self._last_active = time.monotonic()
-                return {"hits": hits, "profile": prof, "latency_ms": ms, "count": len(hits), "scope": sc}
+                out: dict[str, Any] = {"hits": hits, "latency_ms": ms, "count": len(hits), "scope": sc}
+                prof_sig = (
+                    sc,
+                    tuple(compact_prof.get("user_core") or ()),
+                    tuple(compact_prof.get("assistant_identity") or ()),
+                    compact_prof.get("style_focus") or "",
+                )
+                if (
+                    conn_ctx is not None
+                    and compact_prof
+                    and not args.get("include_profile")
+                    and conn_ctx.get("profile_sig") == prof_sig
+                ):
+                    out["profile_unchanged"] = True
+                else:
+                    out["profile"] = compact_prof
+                    if conn_ctx is not None:
+                        conn_ctx["profile_sig"] = prof_sig
+                return out
 
             if name == "mem_write":
                 tier = str(args.get("tier", "durable"))
@@ -623,19 +705,19 @@ class SharedKernelEngine:
             if name == "mem_status":
                 sc = self._resolve_scope(req_scope, cwd)
                 st, path = self._get_store_locked(sc)
-                self._write_state_file()
+                rss = self._write_state_file()
                 return {
                     "scope": sc,
                     "snapshot": str(path),
                     "readable": str(self._readable_path(sc)),
                     "pressure": round(st.pressure(), 4),
                     "usage": st.usage_report(),
-                    "active_items": len(st.active_items(include_history=False)),
-                    "profile": st.build_profile_sections(max_user_items=12, max_ai_items=6),
+                    "active_items": st.active_count(include_history=False),
+                    "profile": self._profile_locked(sc, st),
                     "daemon": {
                         "pid": os.getpid(),
                         "model_state": "hot" if self._emb is not None else "idle_unloaded",
-                        "rss_mb": current_rss_mb(),
+                        "rss_mb": rss,
                         "idle_unload_s": self.idle_unload_s,
                     },
                 }
@@ -653,20 +735,29 @@ class SharedKernelEngine:
             raise ValueError(f"unknown tool: {name}")
 
     @staticmethod
-    def _format_hit(h: Any, scope_name: str) -> dict[str, Any]:
-        return {
+    def _format_hit(h: Any, scope_name: str, top_scope: str = "") -> dict[str, Any]:
+        src = getattr(h.src, "name", str(h.src))
+        owner = getattr(h.owner, "name", str(h.owner)).lower()
+        row: dict[str, Any] = {
             "item_id": int(h.item_id),
             "text": str(h.text),
-            "src": getattr(h.src, "name", str(h.src)),
-            "owner": getattr(h.owner, "name", str(h.owner)).lower(),
+            "src": src,
             "tier": getattr(h.tier, "name", str(h.tier)).lower(),
             "day": int(h.day),
             "rerank_score": round(float(h.rerank_score), 4),
-            "is_history": bool(h.is_history),
-            "superseded_day": int(h.superseded_day),
-            "entities": list(h.entities),
-            "scope": scope_name,
         }
+        default_owner = {"U": "user", "T": "tool", "A": "assistant"}.get(src)
+        if owner != default_owner:
+            row["owner"] = owner
+        if bool(h.is_history):
+            row["is_history"] = True
+            row["superseded_day"] = int(h.superseded_day)
+        ents = list(h.entities)
+        if ents:
+            row["entities"] = ents
+        if scope_name != top_scope:
+            row["scope"] = scope_name
+        return row
 
     def _record_write(self, scope: str, item_id: int, src: str, tier: str, preview: str) -> None:
         self._recent_writes.appendleft({
@@ -748,8 +839,8 @@ def dispatch_rpc(
             tname = str(params.get("name", ""))
             targs = params.get("arguments") or {}
             try:
-                data = engine.call_tool(tname, targs, cwd=conn_ctx.get("cwd"))
-                res = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}], "isError": False}
+                data = engine.call_tool(tname, targs, cwd=conn_ctx.get("cwd"), conn_ctx=conn_ctx)
+                res = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, separators=(",", ":"))}], "isError": False}
             except Exception as te:
                 res = {"content": [{"type": "text", "text": f"{type(te).__name__}: {te}"}], "isError": True}
         elif method == "memkernel/daemon_status":
