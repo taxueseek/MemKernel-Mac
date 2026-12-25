@@ -1,7 +1,7 @@
 """MemKernel: Configurable fixed-byte semantic paging memory kernel for frontier LLM agents."""
 from __future__ import annotations
 
-__version__ = "1.1.0"
+__version__ = "1.2.1"
 
 from .common import audit_elegance
 from .config import LLMConfig, MemKernelConfig, OpsConfig, RetrievalConfig, SessionConfig, StoreConfig

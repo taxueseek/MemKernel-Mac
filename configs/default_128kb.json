@@ -20,8 +20,8 @@
   },
   "retrieval": {
     "backend": "llama_cpp",
-    "embed_model": "qwen3-embedding-0.6b-bf16.gguf",
-    "rerank_model": "qwen3-reranker-0.6b-bf16.gguf",
+    "embed_model": "qwen3-embedding-0.6b-q8_0.gguf",
+    "rerank_model": "qwen3-reranker-0.6b-q8_0.gguf",
     "n_gpu_layers": 999,
     "rerank_chunk_size": 8
   },

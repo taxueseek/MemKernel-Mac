@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "memkernel"
-version = "1.1.0"
+version = "1.2.1"
 description = "Configurable fixed-byte semantic paging memory kernel with hardware-enforced trust isolation (U > T > A) for frontier LLM agents."
 readme = "README.md"
 license = { file = "LICENSE" }

@@ -1,7 +1,7 @@
 """Pluggable embedding, 0-decode reranker, and tokenizer backends for MemKernel (Apple Silicon Metal)."""
 from __future__ import annotations
 
-import hashlib, json, os, threading, time, urllib.request
+import hashlib, json, os, threading, time, urllib.request, warnings
 from pathlib import Path
 from typing import Optional, Sequence
 import numpy as np
@@ -40,6 +40,26 @@ def resolve_gguf_path(spec: str) -> Path:
     for c in cands:
         if c.is_file(): return c.resolve()
     raise FileNotFoundError(f"GGUF model {spec!r} not found. Searched: {', '.join(str(x) for x in [p, *cands])}")
+
+
+def available_gguf(spec: str) -> str:
+    """Return spec if found, otherwise its bf16/q8_0 counterpart when that file is installed."""
+    def _exists(name: str) -> bool:
+        try:
+            resolve_gguf_path(name)
+            return True
+        except FileNotFoundError:
+            return False
+
+    if _exists(spec):
+        return spec
+    for a, b in (("-bf16.gguf", "-q8_0.gguf"), ("-q8_0.gguf", "-bf16.gguf")):
+        if spec.endswith(a):
+            alt = spec[: -len(a)] + b
+            if _exists(alt):
+                warnings.warn(f"GGUF model {spec!r} not found; using {alt}", stacklevel=3)
+                return alt
+    return spec
 
 
 class CharTokenizer:
@@ -139,7 +159,7 @@ class LlamaCppEmbedder:
     def __init__(self, model_path: str = C.DEFAULT_EMBED_MODEL, *, device: Optional[str] = None,
                  n_gpu_layers: int = 999, n_threads: int = 0, flash_attn: bool = True, max_len: int = 512,
                  cache_dir: Path | str = ".memkernel_cache/retrieval", gpu_lock=None, lazy: bool = True, use_cache: bool = True):
-        self.model_spec, self.device = str(model_path), device
+        self.model_spec, self.device = available_gguf(str(model_path)), device
         self.n_gpu_layers = 0 if (device and device.lower() == "cpu") else int(n_gpu_layers)
         self.n_threads, self.flash_attn, self.max_len = int(n_threads), bool(flash_attn), int(max_len)
         self.cache_dir = Path(cache_dir) / f"emb_{Path(self.model_spec).stem}"
@@ -214,7 +234,7 @@ class LlamaCppReranker:
                  n_gpu_layers: int = 999, chunk_size: int = 8, n_threads: int = 0, flash_attn: bool = True,
                  max_len: int = 1024, cache_dir: Path | str = ".memkernel_cache/retrieval", gpu_lock=None,
                  lazy: bool = True, use_cache: bool = True, instruction: str = C.RERANK_DEFAULT_INSTRUCTION):
-        self.model_spec, self.device = str(model_path), device
+        self.model_spec, self.device = available_gguf(str(model_path)), device
         self.n_gpu_layers = 0 if (device and device.lower() == "cpu") else int(n_gpu_layers)
         self.chunk_size, self.n_threads, self.flash_attn, self.max_len = max(1, int(chunk_size)), int(n_threads), bool(flash_attn), int(max_len)
         self.cache_dir = Path(cache_dir) / f"rerank_{Path(self.model_spec).stem}"

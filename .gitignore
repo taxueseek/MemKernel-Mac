@@ -36,6 +36,7 @@ runs/
 
 # Promo video workspace (local only — never commit)
 video/
+paper/
 
 # OS / IDE
 .DS_Store

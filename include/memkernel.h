@@ -12,7 +12,7 @@ extern "C" {
 #define MK_VERSION_MAJOR 1
 #define MK_VERSION_MINOR 1
 #define MK_VERSION_PATCH 0
-#define MK_VERSION_STRING "1.1.0"
+#define MK_VERSION_STRING "1.2.1"
 
 #if defined(_WIN32)
 #  if defined(MK_BUILDING_DLL)
