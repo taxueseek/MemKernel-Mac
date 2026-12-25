@@ -16,10 +16,10 @@
    - **Margin-aware adaptive cascade rerank + bounded C++ caches**: keeps native Metal reranking inside one `<= 8`-doc chunk with a safe top-`2..3` floor plus all competitive/1-hop/exact-sparse/history candidates (`store.read(max_items=6)` p50: `94.3 ms -> 67.8 ms`), and caches exact embeddings/rerank scores & `mutation_seq_`-validated reads in C++.
    - **ARM64 NEON + macOS native libraries**: NEON `dot_norm_i8_f32` / `dot_f32` / L2-norm kernels, `-O3 -mcpu=native`, and direct linking to system `zlib`, `libcurl`, and `Accelerate`.
 
-2. **51% Codebase Reduction (Zero Functional Regressions)**
+2. **Lean macOS-Specialized Codebase (Zero Functional Regressions)**
    - Removed vendored `miniz` (-9,454 LOC) and Win32 / WinHTTP / CUDA / `dlopen` branches.
-   - Total tracked LOC: `35,054 -> 17,187` (**-51.0%**); core C++/C11/Python (incl. `miniz`): `26,068 -> 8,327` (**-68.1%**).
-   - 100% C11 ABI (`include/memkernel.h`), Python API, CLI, WebUI, and all 76 `pytest` tests preserved intact.
+   - Total tracked LOC: `35,054 -> 25,584` (**-27.0%**, even after adding the shared Unix-socket daemon, native C11 MCP shim, launchd/SwiftBar integration, and 30 new tests); core Ring-0 C++/C11/Python (`cpp/src/` excl. shim + `include/` + `memkernel/`): **`9,225 LOC`**.
+   - 100% C11 ABI (`include/memkernel.h`), Python API, CLI, WebUI, standalone MCP mode, and all 106 `pytest` tests preserved intact.
 
 3. **Shared Unix-Socket Daemon, Native C11 Shim & macOS Native Experience**
    - **Single shared Metal daemon (`scripts/mcp_daemon.py`) + native 35 KB C11 shim (`build/mac/memkernel-mcp`)**: all connected Agents share **one** Metal retrieval stack over `~/.cache/memkernel/daemon.sock` (`0600`), cutting per-agent MCP footprint from `~1.4 GB` Python+Metal down to **`< 2 MB` RSS / `< 3 ms` startup** and eliminating multi-agent lost updates.
@@ -38,9 +38,12 @@
 | Hot cached `store.read()` (1,000-run avg) | 269 ms | **0.00356 ms** | **~75,500x** |
 | Cold `embed_query` (prefix KV reuse) | ~20 ms | **10.74 ms** | **~1.9x** |
 | Hot `embed_query` (1,000-run avg) | ~20 ms | **0.00061 ms** | **~32,000x** |
-| `.npz` persistence (macOS `zlib`) | — | **1.22 ms save / 0.33 ms load** | Peak RSS ~1.5 GB |
+| `.npz` persistence (macOS `zlib`, atomic `fsync+rename`) | — | **1.22 ms save / 0.33 ms load** | Peak RSS ~1.5 GB |
+| MCP client handshake (35 KB C11 shim vs Python) | 26.4 ms / 23.0 MiB | **3.1 ms / 1.67 MiB** | **8.5x faster**, 0.055 ms IPC RTT |
+| 3 concurrent Agents total RSS (real Metal `Q8_0`) | 4,453.1 MiB (lost updates `1/3`) | **1,627.5 MiB (`3/3` preserved)** | **-63.5% RAM**, zero lost updates |
+| Idle Metal weight unload (`--idle-unload 600`) | 1,622.5 MiB resident | **223.6 MiB idle** (**1,398.9 MiB reclaimed**) | **306 ms** transparent wake + recall |
 | `scripts/eval_mac_metal.py` (5 scenarios) | 5.5 s | **2.9 s** | **5/5 PASS, Top-1 6/6** |
-| C11 ABI (`test_capi`) + `pytest` | PASS | **PASS** | `76/76` tests passed |
+| C11 ABI (`test_capi`) + `pytest` | PASS | **PASS** | `106/106` tests passed |
 
 > Note on quantization on M4: `q8_0` (610 MB/model) is kept as the default in [`configs/mac_metal_128kb.json`](configs/mac_metal_128kb.json) because Apple9 Metal executes native `q8_0` matmul kernels ~2x faster than `q4_k_m` (378 MB/model) while preserving full accuracy. Users on tighter RAM budgets can point `configs/mac_metal_128kb.json` or `~/.config/memkernel/config.json` to `q4_k_m` GGUFs.
 
