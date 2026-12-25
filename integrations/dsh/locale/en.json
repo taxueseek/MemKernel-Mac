@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MemKernel memory",
+    "description": "Remembers what you tell the agent in each project and recalls it in later sessions, using a MemKernel service on this computer."
+  }
+}

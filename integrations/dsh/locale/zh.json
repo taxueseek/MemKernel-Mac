@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MemKernel 记忆",
+    "description": "记住你在每个项目里告诉智能体的内容，并在之后的会话中召回，由本机的 MemKernel 服务提供。"
+  }
+}

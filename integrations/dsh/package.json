@@ -1,0 +1,85 @@
+{
+  "name": "dsh-memkernel",
+  "version": "0.1.2",
+  "description": "Long-term memory for DeepSeek Harness, backed by a local MemKernel service",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "deepseek",
+    "memory",
+    "long-term-memory",
+    "agent-memory",
+    "local-first",
+    "memkernel"
+  ],
+  "author": "flufy3d (https://github.com/flufy3d)",
+  "homepage": "https://github.com/flufy3d/MemKernel/blob/main/docs/dsh.md",
+  "bugs": "https://github.com/flufy3d/MemKernel/issues",
+  "icon": "./icon.svg",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flufy3d/MemKernel.git",
+    "directory": "integrations/dsh"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "locale/*.json",
+    "lib",
+    "cordis.patch.yml",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.3.0-rc.4 <0.5.0-0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "node e2e/run.mjs"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.20.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.2.1 || ^4.2.2-alpha.3",
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.4 <0.5.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.4 <0.5.0-0",
+    "@deepseek-ai/dsh-session": ">=0.3.0-rc.4 <0.5.0-0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.4 <0.5.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.4 <0.5.0-0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-agent-loop": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-agent-loop-testkit": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
+    "@types/node": "^24.0.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.11"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
