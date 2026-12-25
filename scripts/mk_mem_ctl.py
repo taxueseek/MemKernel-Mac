@@ -282,14 +282,42 @@ def _sync_skills(enable: bool) -> None:
 
 
 # ================================================================ Daemon RPC & launchd
+_DARWIN_PROC_LIB = None
+if sys.platform == "darwin":
+    try:
+        import ctypes
+        _DARWIN_PROC_LIB = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        _DARWIN_PROC_LIB.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        _DARWIN_PROC_LIB.proc_pidinfo.restype = ctypes.c_int
+    except OSError:
+        _DARWIN_PROC_LIB = None
+
+
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     try:
         os.kill(pid, 0)
-        return True
     except OSError:
         return False
+    if _DARWIN_PROC_LIB is not None:
+        import ctypes
+        buf = (ctypes.c_uint32 * 40)()  # struct proc_bsdinfo (136 B); rc==0 or status==5 (SZOMB) means exited zombie
+        rc = _DARWIN_PROC_LIB.proc_pidinfo(pid, 3, 0, ctypes.byref(buf), ctypes.sizeof(buf))
+        if rc <= 0 or buf[1] == 5:
+            return False
+    return True
+
+
+def _wait_pid_exit(pid: int, timeout_s: float = 5.0) -> bool:
+    if pid <= 0:
+        return True
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.02)
+    return not _pid_alive(pid)
 
 
 def _read_state_no_wake() -> dict[str, Any]:
@@ -301,11 +329,12 @@ def _read_state_no_wake() -> dict[str, Any]:
         return {}
 
 
-def _daemon_rpc(method: str, params: Optional[dict[str, Any]] = None, *, sock_path: Path = DAEMON_SOCK, spawn_if_missing: bool = False) -> dict[str, Any]:
+def _daemon_rpc(method: str, params: Optional[dict[str, Any]] = None, *, sock_path: Optional[Path] = None, spawn_if_missing: bool = False) -> dict[str, Any]:
+    target_sock = DAEMON_SOCK if sock_path is None else sock_path
     def _try_once() -> dict[str, Any]:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(15.0)
-            s.connect(str(sock_path))
+            s.connect(str(target_sock))
             req = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
             s.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
             data = b""
@@ -329,7 +358,7 @@ def _daemon_rpc(method: str, params: Optional[dict[str, Any]] = None, *, sock_pa
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         with open(DAEMON_LOG, "ab") as lf:
             subprocess.Popen(
-                [PYTHON_BIN, str(DAEMON_SCRIPT), "--socket", str(sock_path)],
+                [PYTHON_BIN, str(DAEMON_SCRIPT), "--socket", str(target_sock)],
                 stdin=subprocess.DEVNULL, stdout=lf, stderr=lf,
                 start_new_session=True, close_fds=True,
             )
@@ -340,7 +369,7 @@ def _daemon_rpc(method: str, params: Optional[dict[str, Any]] = None, *, sock_pa
                 return _try_once()
             except OSError:
                 continue
-        raise RuntimeError(f"memkernel daemon did not start on {sock_path}")
+        raise RuntimeError(f"memkernel daemon did not start on {target_sock}")
 
 
 def _launchd_plist_dict(idle_unload_s: int = 600) -> dict[str, Any]:
@@ -384,8 +413,8 @@ def cmd_daemon(sub: str, idle_unload: int = 600) -> int:
         _backup_once(LAUNCHD_PLIST)
         # Gracefully stop any standalone daemon so launchd cleanly owns the socket
         try:
-            _daemon_rpc("memkernel/shutdown")
-            time.sleep(0.2)
+            res = _daemon_rpc("memkernel/shutdown")
+            _wait_pid_exit(int(res.get("pid") or 0), timeout_s=5.0)
         except Exception:
             pass
         subprocess.run(["launchctl", "bootout", f"gui/{uid}/{LAUNCHD_LABEL}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -425,7 +454,19 @@ def cmd_daemon(sub: str, idle_unload: int = 600) -> int:
     if sub == "stop":
         try:
             res = _daemon_rpc("memkernel/shutdown")
-            print(f"Daemon stopping (pid={res.get('pid')})")
+            pid = int(res.get("pid") or 0)
+            if _wait_pid_exit(pid, timeout_s=5.0):
+                print(f"Daemon stopped (pid={pid})")
+            else:
+                try:
+                    os.kill(pid, 15)
+                except OSError:
+                    pass
+                if _wait_pid_exit(pid, timeout_s=2.0):
+                    print(f"Daemon stopped via SIGTERM (pid={pid})")
+                else:
+                    print(f"Daemon did not exit within timeout (pid={pid})", file=sys.stderr)
+                    return 1
         except OSError:
             print("Daemon is not running.")
         return 0

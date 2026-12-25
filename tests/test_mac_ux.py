@@ -440,3 +440,33 @@ def test_fast_rss_active_count_and_profile_delta_suppression(tmp_path: Path):
         assert "profile" in r3 and any("never use emojis" in c for c in r3["profile"]["user_core"])
     finally:
         engine.close()
+
+
+def test_daemon_stop_waits_for_exit_and_clean_metal_teardown(tmp_path: Path, monkeypatch):
+    """mk-mem daemon stop must wait until old PID exits, and shutdown must release Metal cleanly (exit 0, no GGML_ASSERT)."""
+    backend = "llama_cpp" if (Path.home() / ".cache" / "memkernel" / "models" / "qwen3-embedding-0.6b-q8_0.gguf").is_file() else "cpu_hash"
+    daemon, sock, _state, _readable = _start_test_daemon(tmp_path, backend=backend)
+    try:
+        # Load models & store so Metal handles are live before shutdown
+        w = mk_mem_ctl._daemon_rpc(
+            "tools/call",
+            {"name": "mem_write", "arguments": {"fact": "Clean teardown check port 9444.", "entities": ["teardown", "9444"], "scope": "global"}},
+            sock_path=sock,
+        )
+        assert not w["isError"]
+
+        old_pid = daemon.pid
+        monkeypatch.setattr(mk_mem_ctl, "DAEMON_SOCK", sock)
+        rc = mk_mem_ctl.cmd_daemon("stop")
+        assert rc == 0
+        # By the time cmd_daemon("stop") returns, the daemon process MUST already be gone (no race!)
+        assert daemon.poll() is not None, f"cmd_daemon('stop') returned while daemon pid={old_pid} was still alive"
+        stderr_txt = daemon.stderr.read().decode("utf-8", errors="replace") if daemon.stderr else ""
+        assert daemon.returncode == 0, f"non-zero daemon exit rc={daemon.returncode}: {stderr_txt}"
+        assert "GGML_ASSERT" not in stderr_txt, f"Metal assertion during shutdown: {stderr_txt}"
+        assert "leaked instance" not in stderr_txt, f"nanobind leak during shutdown: {stderr_txt}"
+    finally:
+        if daemon.poll() is None:
+            daemon.terminate()
+            daemon.wait(timeout=5)
+        shutil.rmtree(sock.parent, ignore_errors=True)

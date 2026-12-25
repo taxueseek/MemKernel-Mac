@@ -446,6 +446,25 @@ class SharedKernelEngine:
     def close(self) -> None:
         self._stop.set()
         with self._lock:
+            self._stores.clear()
+            self._store_paths.clear()
+            self._profile_cache.clear()
+            rr, emb = self._rr, self._emb
+            self._tok = None
+            self._rr = None
+            self._emb = None
+            if rr is not None and hasattr(rr, "close"):
+                try:
+                    rr.close()
+                except Exception:
+                    pass
+            if emb is not None and hasattr(emb, "close"):
+                try:
+                    emb.close()
+                except Exception:
+                    pass
+            del rr, emb
+            gc.collect()
             self._write_state_file(stopped=True)
 
     def _write_state_file(self, *, stopped: bool = False) -> float:
@@ -923,6 +942,8 @@ class UnixMCPDaemon:
         self.sock_path = sock_path.expanduser().resolve()
         self.lock_path = lock_path.expanduser().resolve()
         self._stop = threading.Event()
+        self._stop_lock = threading.Lock()
+        self._cleaned = False
         self._srv: Optional[socket.socket] = None
         self._lock_fh = None
         self._adopted_launchd = False
@@ -942,30 +963,38 @@ class UnixMCPDaemon:
             os.chmod(self.sock_path, 0o600)
             srv.listen(64)
             self._srv = srv
-        self._srv.settimeout(0.5)
+        self._srv.settimeout(0.1)
         self.engine.start_background_tasks(prewarm=False)
         return self._srv
 
+    def request_stop(self) -> None:
+        """Signal the accept loop to exit; main thread performs final cleanup once."""
+        self._stop.set()
+
     def stop(self) -> None:
         self._stop.set()
-        if self._srv is not None:
-            try:
-                self._srv.close()
-            except Exception:
-                pass
-            self._srv = None
-        if not self._adopted_launchd:
-            try:
-                self.sock_path.unlink(missing_ok=True)
-            except Exception:
-                pass
-        self.engine.close()
-        if self._lock_fh is not None:
-            try:
-                self._lock_fh.close()
-            except Exception:
-                pass
-            self._lock_fh = None
+        with self._stop_lock:
+            if self._cleaned:
+                return
+            self._cleaned = True
+            if self._srv is not None:
+                try:
+                    self._srv.close()
+                except Exception:
+                    pass
+                self._srv = None
+            if not self._adopted_launchd:
+                try:
+                    self.sock_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            self.engine.close()
+            if self._lock_fh is not None:
+                try:
+                    self._lock_fh.close()
+                except Exception:
+                    pass
+                self._lock_fh = None
 
     def _handle_client(self, conn: socket.socket) -> None:
         conn_ctx: dict[str, Any] = {}
@@ -980,7 +1009,7 @@ class UnixMCPDaemon:
                     continue
                 if msg is None:
                     break
-                resp = dispatch_rpc(self.engine, msg, conn_ctx, shutdown_cb=self.stop)
+                resp = dispatch_rpc(self.engine, msg, conn_ctx, shutdown_cb=self.request_stop)
                 if resp is not None:
                     write_rpc_message(out, resp, framed)
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -1047,7 +1076,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     daemon = UnixMCPDaemon(engine, sock_path=sock_path, lock_path=lock_path)
 
     def _on_sig(signum, _frame) -> None:
-        daemon.stop()
+        daemon.request_stop()
 
     signal.signal(signal.SIGTERM, _on_sig)
     signal.signal(signal.SIGINT, _on_sig)
