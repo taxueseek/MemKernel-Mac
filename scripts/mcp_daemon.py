@@ -837,12 +837,12 @@ class UnixMCPDaemon:
         self._adopted_launchd = False
 
     def start(self) -> socket.socket:
+        self._lock_fh = _acquire_instance_lock(self.lock_path)
         adopted = _try_launchd_socket("Listeners")
         if adopted is not None:
             self._srv = adopted
             self._adopted_launchd = True
         else:
-            self._lock_fh = _acquire_instance_lock(self.lock_path)
             self.sock_path.parent.mkdir(parents=True, exist_ok=True)
             if self.sock_path.exists() or self.sock_path.is_symlink():
                 self.sock_path.unlink()

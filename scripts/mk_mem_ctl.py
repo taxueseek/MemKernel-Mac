@@ -389,12 +389,22 @@ def cmd_daemon(sub: str, idle_unload: int = 600) -> int:
         except Exception:
             pass
         subprocess.run(["launchctl", "bootout", f"gui/{uid}/{LAUNCHD_LABEL}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # launchctl bootout is asynchronous on macOS; wait until the service is fully unloaded before bootstrap.
+        wait_until = time.monotonic() + 5.0
+        while time.monotonic() < wait_until:
+            chk = subprocess.run(["launchctl", "print", f"gui/{uid}/{LAUNCHD_LABEL}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if chk.returncode != 0:
+                break
+            time.sleep(0.1)
         DAEMON_SOCK.unlink(missing_ok=True)
         with open(LAUNCHD_PLIST, "wb") as f:
             plistlib.dump(_launchd_plist_dict(idle_unload_s=idle_unload), f)
         r = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(LAUNCHD_PLIST)], capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip() or r.stdout.strip() or "launchctl bootstrap failed")
+        deadline = time.monotonic() + 2.0
+        while not DAEMON_SOCK.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
         print(f"Installed launchd Socket Activation: {LAUNCHD_PLIST}")
         print(f"Socket: {DAEMON_SOCK} (on-demand launch, idle Metal unload={idle_unload}s)")
         return 0
